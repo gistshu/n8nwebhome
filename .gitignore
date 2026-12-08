@@ -3,3 +3,7 @@ __pycache__/
 
 # 病患醫令資料，不可進版控
 datas/
+
+# 個人筆記，不上傳
+/readme.txt
+.DS_Store

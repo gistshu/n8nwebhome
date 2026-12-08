@@ -308,6 +308,12 @@
   - `http://127.0.0.1:8000/tcm-consult.html`
   - `http://127.0.0.1:8000/tcm-training.html`
 
+## 使用範圍與安全注意事項
+- 本專案為開放式專案，目前只在本機（`127.0.0.1`）執行，沒有登入機制
+- `app.py` 會將整個專案資料夾當成網頁內容提供，包含 `datas/`；該資料夾若有病歷，連得到服務的人都能下載
+- 若要透過 ngrok 等工具對外開放（例如 `https://example.ngrok-free.app/tcm-consult.html`，此為假網址），請自行加上登入、限制可存取的檔案，並保護病歷資料
+- 下載使用者需自行負責資料安全與保護
+
 ## PostgreSQL
 - 預設連線字串：`dbname=postgres user=shushu`
 - 可用環境變數覆蓋：
