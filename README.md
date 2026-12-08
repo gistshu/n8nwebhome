@@ -6,6 +6,7 @@
 ## 目前頁面與定位
 - `index.html`：IVF預約統計查詢(2022年)
 - `tcm-consult.html`：中醫診斷用藥建議(醫師使用)
+- `tcm-training.html`：中醫問診訓練評分
 - `hr-qa.html`：人資辦法Q/A
 
 ## 已完成功能
@@ -136,19 +137,190 @@
   - 不將此筆查詢寫入 `tcm_consult_logs`
   - 不把這句訊息顯示到中間回覆區塊
 
+15. 2026-07-08 中醫頁回覆解析與來源編號修正
+- 修正 `tcm-consult.html` 中央三區塊解析規則
+  - 改為以逐行標題判斷 `診斷建議`、`用藥方案建議`、`調養方案建議`
+  - 避免 `診斷建議` 區塊錯誤吞入後續 `用藥方案建議` 與 `調養方案建議` 內容
+- 新增診斷區標題別名支援：
+  - `### 處方建議（評估）`
+  - `### 處方建議`
+- 修正來源編號按鈕轉換規則
+  - 前端只會將方括號格式的來源編號，例如 `[3567]`、`[1112]` 轉為可點擊按鈕
+  - 避免將相似度數值如 `0.6416` 中的 `6416` 誤判為來源編號
+
+16. 2026-07-08 新增中醫問診訓練評分骨架，且不影響既有中醫查詢功能
+- 保留原本 `tcm-consult.html` 與 `/api/tcm-consult` 流程，不覆蓋既有中醫診斷用藥建議功能
+- 新增獨立頁面：
+  - `tcm-training.html`
+- 新增獨立 API：
+  - `POST /api/tcm-training/start`
+  - `POST /api/tcm-training/submit`
+  - `GET /api/tcm-training/history?doctorName=...`
+- `app.py` 新增訓練資料表：
+  - `tcm_training_exam_sessions`
+  - `tcm_training_attempts`
+- 訓練頁支援：
+  - 依已匯入 PostgreSQL / PGVector 資料隨機產生案例題目
+  - 使用者輸入 `診斷 / 用藥 / 調養` 三區作答
+  - 送出後顯示分數、評語、參考答案與最近評分紀錄
+- 訓練頁目前改為嚴格模式：
+  - 若 `app-config.json` 尚未設定訓練用 webhook URL，前端會直接顯示錯誤
+  - 若對應的 n8n workflow 未啟動或回傳格式錯誤，前端不再使用本地 fallback 題目與評分
+- 已新增 workflow 範本檔：
+  - `workflow/中醫問診訓練_出題_workflow.json`
+  - `workflow/中醫問診訓練_評分_workflow.json`
+  - `workflow/中醫問診訓練_workflow說明.md`
+- 改為使用設定檔：
+  - `app-config.json`
+- 題目顯示規則已避免直接洩漏匯入資料中的 `診斷` 與 `用藥` 內容：
+  - 前端題目只顯示案例問診與年齡資訊
+  - 參考答案保留在後端供評分使用
+
+17. 2026-07-08 中醫問診訓練流程、首頁與 AI rubric 持續完善
+- 新增主頁：
+  - `index.html`
+  - 畫面置中，中央上方為標題，下方提供兩個按鈕連往：
+    - `tcm-consult.html`
+    - `tcm-training.html`
+- `tcm-training.html` 題目與評分顯示優化：
+  - 評分結果卡片新增各區塊總分顯示：
+    - `診斷 40 分`
+    - `用藥 40 分`
+    - `調養 20 分`
+    - `總分 100 分`
+  - 評分區旁新增 `評分邏輯` hint，可跳出 modal 說明評分方式
+  - 案例內容右上方顯示來源編號，點擊後可跳出 modal 檢視資料庫原始案例內容
+  - 評語改為分區顯示，並對關鍵字加入粗體與色彩 highlight，方便辨識重點建議
+- 訓練評分已改為 AI rubric：
+  - n8n `中醫問診訓練_評分_workflow.json` 會呼叫本機 Ollama 進行 rubric 評分
+  - 目前預設模型為 `qwen3.5:4b`
+  - rubric 會輸出：
+    - `score`
+    - `feedback`
+    - `modelAnswer`
+- AI rubric workflow 修正紀錄：
+  - 修正 `Call Ollama Rubric` JSON body 語法錯誤
+  - 因本機無 `qwen3:latest`，改用實際存在的 `qwen3.5:4b`
+  - 因 Ollama 有時將內容放在 `thinking` 而非 `response`，已擴充 `Normalize AI Rubric Result` 的解析邏輯
+  - 解析節點目前會兼容不同欄位命名，並在缺少必要欄位時明確報錯
+- 訓練出題 workflow 修正紀錄：
+  - `Build Exam Payload` 不再使用受限的 `crypto` 模組
+  - 改用前端可接受且 PostgreSQL `uuid` 欄位可寫入的 UUID 格式 `examId`
+- 訓練模式改為完全依賴 workflow：
+  - 若 `中醫問診訓練_出題` 或 `中醫問診訓練_評分` workflow 未啟動，前端會直接報錯
+  - 不再使用本地 fallback 題目與 fallback 評分，避免看似正常但實際未走 n8n
+- 設定方式調整：
+  - n8n URL 不再透過環境變數設定
+  - 統一由 `app-config.json` 管理：
+    - `n8n.tcmConsultWebhookUrl`
+    - `n8n.tcmTrainingStartWebhookUrl`
+    - `n8n.tcmTrainingSubmitWebhookUrl`
+- 訓練結果資料儲存位置：
+  - 題目 session 儲存在 PostgreSQL `tcm_training_exam_sessions`
+  - 評分結果儲存在 PostgreSQL `tcm_training_attempts`
+  - 包含分數、評語 JSON、參考答案、作答內容與時間
+
+18. 2026-12-07 中醫病例庫重新匯入與 RAG 流程改版
+- 開發範圍：目前只開發 `tcm-consult.html` 與 `tcm-training.html`，HR 與 IVF 暫停開發
+- 病患隱私：`datas/`（醫令資料、轉檔結果、資料庫備份）已加入 `.gitignore`，不可進版控
+- 轉檔工具（`tools/`）：
+  - `csv_group_to_json.py`：醫令 CSV 依就診分組轉 JSON，同一檔內同病患、同診斷（`labdt`）只留最新一次就診
+    - `mbirthdt`（生日）改為選填，缺少時年齡留空
+    - 放寬欄位長度上限，避免超長問診內容造成中斷
+    - 新增 `--exclude-kdt`，可排除指定的異常資料
+  - `json_group_to_csv.py`：JSON 轉成 n8n 匯入用的 `_v.csv`
+    - 改為不寫 BOM；舊資料的 `日期` 全部空白，研判是 BOM 讓 n8n 讀不到第一欄 `date`
+  - 年齡由 `csv_group_to_json.py` 以 `date` 與 `mbirthdt` 計算，n8n 只解析 `input` 第一行的年齡文字
+  - 轉檔指令（兩家診所各執行一次）：
+    ```bash
+    python3 tools/csv_group_to_json.py datas/<來源檔名>.csv -o datas/<來源檔名>.json
+    python3 tools/json_group_to_csv.py datas/<來源檔名>.json -o datas/<來源檔名>_v.csv
+    ```
+- 資料庫重新匯入（`documents_tcm_sin_ollama`）：
+  - 舊資料 16,376 筆有重複且日期空白，已備份後清空
+    - 備份：`datas/backup/<備份檔名>.dump`
+  - 新資料來源：A 診所、B 診所 2021-2026，轉出 26,753 筆，扣除缺診斷或問診者，預期匯入 22,814 筆
+  - 匯入結果：已完成，共 **22,813 筆**（A 診所 13,515、B 診所 9,298），`document_id`、日期、向量齊全，無重複匯入；81 筆因原始資料無生日而缺年齡
+  - 匯入過程：約 6 小時；B 診所一筆 4,950 字的問診超過 embedding 模型上限，使同批 100 筆被略過，其中 99 筆已補匯，超長那筆捨棄
+  - 匯入方式：`_v.csv` 放在 `/Users/shushu/.n8n-files/dataset/`，由 n8n `中醫資料匯入_PGVector_保留年齡text版` 匯入
+  - n8n 只新增、不檢查重複，中斷後不可直接重跑；也會讀取資料夾內所有檔案，匯入前只留這次要匯入的檔案
+  - 清空時未重設 `id`，新資料從 20741 開始；舊問診紀錄的來源編號已無法開啟
+- RAG 流程改版：新增 `workflow/中醫教學QA_RAG_v2.json`，保留舊版 `中醫教學QA_RAG_16sec.json`
+  - 起因：現行格式的 57 筆問診紀錄中，48 筆（84%）是程式保底範本，AI 回答沒被採用，當時研判是 `num_predict: 320` 太短被截斷（2026-12-08 查明另有原因，見第 19 節）
+  - `num_predict` 調為 1000、`num_ctx` 調為 8192；缺哪段只補哪段，不再丟棄整份回答
+  - 案例問診（前 400 字）送入 AI，比對症狀與舌脈
+  - 來源只保留本次案例的編號，沒有則標「未標示來源」
+  - 用藥由程式照病歷按案例分列，不經過 AI
+  - 單一命中只用第 1 名；多案例須達相似度門檻
+  - 節點程式已用 40 組真實病例的檢索結果測試通過；搭配 AI 模型的實測見第 19 節
+- 待辦（2026-12-08 更新）：
+  - [x] n8n 匯入完成，已檢查筆數、年齡與日期
+  - [x] 已補上 `document_id`；日後每次匯入後都要再執行，否則來源編號無法點開：
+    ```sql
+    UPDATE public.documents_tcm_sin_ollama
+    SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('document_id', id::text)
+    WHERE COALESCE(metadata->>'document_id', '') = '';
+    ```
+  - [x] 已移走 `/Users/shushu/.n8n-files/dataset/` 的補匯檔
+  - [x] 已在 n8n 匯入並啟用 v2，修正後以 4 題測試（與舊版共用 `tcm-teaching-rag` 路徑，不可同時啟用）
+    - 看 `格式化 LLM 回覆` 輸出的 `fallbackSections`，若含 `assessment` 表示 AI 評估未被採用
+  - [x] `app-config.json` 已改為正式網址 `/webhook/`
+  - [ ] RAG 其餘改善：相似度門檻重新校正、沒有分數時不自編相似度、醫囑分類與小數點修正、Ollama 錯誤處理、衛教資料（抽查時僅 0.8% 病例有醫囑）
+
+19. 2026-12-08 中醫頁用藥分組、案例比較與 RAG v2 修正
+- RAG v2 修正（`workflow/中醫教學QA_RAG_v2.json`，修改後需重新匯入 n8n）：
+  - 問題：AI 有作答，但畫面一直顯示保底內容
+  - 原因：HTTP 節點用「Raw 內文＋JSON 回應」時，n8n 2.8.4 會改用串流且不讀取內容；改為 JSON 內文後正常
+  - 舊版 `中醫教學QA_RAG_16sec.json` 有同樣設定且未修正，另有用藥最多 12 行的限制，不建議再使用
+  - 防止 AI 編造：AI 只能引用「案例 N」，由程式換回病歷編號；引用不存在的案例或編造的調養建議會被捨棄
+  - `temperature` 改為 0；以鼻炎、寒咳、熱咳、失眠 4 題測試，評估都採用 AI 回答，作答約 13～17 秒
+- 診斷建議：
+  - 第一行顯示「診斷結果」，由程式統計參考案例病歷上的診斷，不經過 AI
+  - 新增「案例比較」頁籤，並列各案例的相符症狀、問診差異、舌脈與用藥原因
+    - 點開頁籤才由 `app.py` 直接呼叫本機 Ollama（預設 `qwen3.5:4b`），每個案例約 10 秒
+    - 症狀文字取自病歷原文；挑選、配對與藥品功效由 AI 產生，可能有誤
+- 用藥方案建議：
+  - 改為表格：用藥、劑量、頻率、案例編號；同一種藥合併，劑量或頻率不同時分列
+  - 頻率沒有記錄就留白；劑量是病歷登錄值，可能是整次處方的總量
+  - 分為三組：關鍵用藥（對應多項症狀）、輔助用藥（對應一項）、其他用藥（預設收合）
+  - 分組依全部病歷統計，不經過 AI：有該症狀的病歷中，此藥使用率達整體 2 倍以上、至少 10 例
+  - 認不出症狀，或用藥都與症狀無明顯關聯時，不分組並列出全部用藥
+- `app.py` 新增 API：
+  - `POST /api/tcm-consult/case-summary`：案例比較
+  - `POST /api/tcm-consult/drug-relevance`：用藥與症狀的統計關聯
+  - 病歷統計存在記憶體，重新匯入病歷後要重啟 `app.py`
+  - 可在 `app-config.json` 用 `ollama.baseUrl`、`ollama.model` 更換案例比較的模型（不影響 n8n）
+- 已知限制：
+  - AI 評估仍可能與病歷不符，需由醫師核對
+  - 用藥分組只代表常一起出現，不代表療效，也未考慮寒熱虛實（例如虛寒案例仍會列出麻杏甘石湯）
+  - 症狀詞庫只有 49 種（`app.py` 的 `SYMPTOM_PATTERNS`）
+- 待辦：
+  - [ ] 擴充症狀詞庫，請醫師確認
+  - [ ] 補上參考案例沒用到、但病例庫常用的藥（例如鼻炎的辛夷散）
+  - [ ] 標示藥品寒熱屬性，對照表需由醫師確認
+  - [ ] 比較較大的 AI 模型，改善評估正確性
+
 ## 啟動方式
 - 啟動本地整合服務：
   - `python3 app.py`
 - 開啟：
+  - `http://127.0.0.1:8000/`
   - `http://127.0.0.1:8000/tcm-consult.html`
+  - `http://127.0.0.1:8000/tcm-training.html`
 
 ## PostgreSQL
 - 預設連線字串：`dbname=postgres user=shushu`
 - 可用環境變數覆蓋：
   - `PG_DSN`
-  - `N8N_TCM_WEBHOOK_URL`
   - `APP_HOST`
   - `APP_PORT`
+
+## 設定檔
+- `app.py` 會讀取專案根目錄的 `app-config.json`
+- 目前 n8n 相關 URL 改由此檔設定：
+  - `n8n.tcmConsultWebhookUrl`
+  - `n8n.tcmTrainingStartWebhookUrl`
+  - `n8n.tcmTrainingSubmitWebhookUrl`
 
 ## 相關摘要檔
 - `conversation-summary.md`：本檔（已更新）

@@ -4,15 +4,155 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="refresh" content="0; url=./tcm-consult.html" />
-  <title>前往中醫診斷用藥建議</title>
-  <script>
-    window.location.replace("./tcm-consult.html");
-  </script>
+  <title>n8n 中醫 RAG 主頁</title>
+  <style>
+    :root {
+      --bg-top: #fff8ef;
+      --bg-bottom: #eef6ff;
+      --panel: rgba(255, 255, 255, 0.86);
+      --text: #1f2937;
+      --muted: #6b7280;
+      --border: rgba(255, 255, 255, 0.55);
+      --shadow: rgba(15, 23, 42, 0.14);
+      --consult-start: #0f766e;
+      --consult-end: #14b8a6;
+      --training-start: #9a3412;
+      --training-end: #f59e0b;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at top left, rgba(245, 158, 11, 0.16), transparent 30%),
+        radial-gradient(circle at bottom right, rgba(20, 184, 166, 0.18), transparent 28%),
+        linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+    }
+
+    .home-card {
+      width: min(760px, 100%);
+      padding: 52px 32px 36px;
+      border: 1px solid var(--border);
+      border-radius: 28px;
+      background: var(--panel);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 28px 80px var(--shadow);
+      text-align: center;
+    }
+
+    .eyebrow {
+      margin: 0 0 10px;
+      font-size: 0.92rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    .title {
+      margin: 0;
+      font-size: clamp(2rem, 4vw, 3rem);
+      line-height: 1.12;
+      font-weight: 900;
+    }
+
+    .desc {
+      width: min(520px, 100%);
+      margin: 16px auto 0;
+      font-size: 1rem;
+      line-height: 1.75;
+      color: var(--muted);
+    }
+
+    .action-grid {
+      margin-top: 34px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .action-link {
+      display: block;
+      padding: 24px 20px;
+      border-radius: 22px;
+      color: #fff;
+      text-decoration: none;
+      text-align: left;
+      box-shadow: 0 18px 40px rgba(15, 23, 42, 0.15);
+      transition: transform 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
+    }
+
+    .action-link:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 24px 48px rgba(15, 23, 42, 0.18);
+      opacity: 0.98;
+    }
+
+    .action-link h2 {
+      margin: 0;
+      font-size: 1.2rem;
+      font-weight: 900;
+    }
+
+    .action-link p {
+      margin: 10px 0 0;
+      font-size: 0.95rem;
+      line-height: 1.65;
+      color: rgba(255, 255, 255, 0.9);
+    }
+
+    .consult-link {
+      background: linear-gradient(135deg, var(--consult-start) 0%, var(--consult-end) 100%);
+    }
+
+    .training-link {
+      background: linear-gradient(135deg, var(--training-start) 0%, var(--training-end) 100%);
+    }
+
+    @media (max-width: 720px) {
+      .home-card {
+        padding: 40px 22px 24px;
+      }
+
+      .action-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .action-link {
+        text-align: center;
+      }
+    }
+  </style>
 </head>
 
 <body>
-  <p>正在前往<a href="./tcm-consult.html">中醫診斷用藥建議</a>...</p>
+  <main class="home-card">
+    <p class="eyebrow">N8N WEB HOME</p>
+    <h1 class="title">中醫 RAG 功能主頁</h1>
+    <p class="desc">
+      由此進入目前兩個中醫相關功能，包含臨床診斷用藥建議，以及中醫問診訓練評分。
+    </p>
+
+    <section class="action-grid" aria-label="中醫 RAG 功能入口">
+      <a class="action-link consult-link" href="./tcm-consult.html">
+        <h2>中醫診斷用藥建議</h2>
+        <p>提供醫師查詢問診內容，查看 AI 資料庫 RAG 回覆、來源編號與查詢紀錄。</p>
+      </a>
+
+      <a class="action-link training-link" href="./tcm-training.html">
+        <h2>中醫問診訓練評分</h2>
+        <p>產生訓練案例，填寫診斷、用藥與調養建議，並取得 AI rubric 評分結果。</p>
+      </a>
+    </section>
+  </main>
 </body>
 
 </html>

@@ -206,6 +206,7 @@
     }
 
     .result-section {
+      min-width: 0;
       background: rgba(255, 255, 255, 0.88);
       border: 1px solid #cfe7db;
       border-radius: 14px;
@@ -244,6 +245,130 @@
 
     .source-ref:hover {
       background: #d1fae5;
+    }
+
+    .tab-list {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid #cfe7db;
+    }
+
+    .tab-button {
+      padding: 6px 14px;
+      border-radius: 8px 8px 0 0;
+      border-bottom: 3px solid transparent;
+      background: transparent;
+      color: var(--muted);
+    }
+
+    .tab-button:hover {
+      background: #ecfdf5;
+    }
+
+    .tab-button[aria-selected="true"] {
+      border-bottom-color: var(--accent);
+      color: #0f3f3a;
+    }
+
+    .table-scroll {
+      overflow-x: auto;
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    .data-table th,
+    .data-table td {
+      padding: 7px 10px;
+      border: 1px solid #d5e8df;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .data-table thead th,
+    .compare-table tbody th {
+      background: #e6f5f2;
+      color: #0f3f3a;
+      white-space: nowrap;
+    }
+
+    .med-table td {
+      vertical-align: middle;
+    }
+
+    .med-table tr.match-one td {
+      background: #fef9c3;
+    }
+
+    .med-table tr.match-many td {
+      background: #fde68a;
+    }
+
+    .diagnosis-result {
+      margin: 0 0 10px;
+      padding: 8px 12px;
+      border-left: 4px solid var(--accent);
+      background: #e6f5f2;
+      color: #0f3f3a;
+    }
+
+    .med-group + .med-group {
+      margin-top: 14px;
+    }
+
+    .med-group-title {
+      margin: 0 0 6px;
+      font-weight: 700;
+      color: #0f3f3a;
+    }
+
+    summary.med-group-title {
+      cursor: pointer;
+    }
+
+    .med-table .symptom-row th {
+      background: #f8fafc;
+      color: #713f12;
+    }
+
+    .match-label {
+      font-size: 0.85rem;
+      color: #713f12;
+    }
+
+    .med-table .num {
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .compare-table td {
+      min-width: 150px;
+      font-size: 0.93rem;
+    }
+
+    .compare-table ul {
+      margin: 0;
+      padding-left: 1.1em;
+    }
+
+    .drug-reason + .drug-reason {
+      margin-top: 8px;
+    }
+
+    .muted,
+    .table-note {
+      color: var(--muted);
+    }
+
+    .table-note {
+      margin: 8px 0 0;
+      font-size: 0.85rem;
+      line-height: 1.5;
     }
 
     .result-empty {
@@ -566,7 +691,7 @@
           updateHistoryRecords(data.history);
 
           if (data.success) {
-            renderReply(reply);
+            renderReply(reply, question);
             statusEl.textContent = "送出成功，已收到 n8n 回覆。";
           } else {
             if (reply === backendUnavailableMessage) {
@@ -594,13 +719,353 @@
       }
     });
 
-    function renderReply(reply) {
+    let renderToken = 0;
+
+    function renderReply(reply, question = questionInput.value.trim()) {
+      renderToken += 1;
       const parsed = parseReplySections(reply);
       responseEl.innerHTML = "";
-      responseEl.appendChild(createResultSection("診斷建議（Assessment／評估）", parsed.assessment));
-      responseEl.appendChild(createResultSection("用藥方案建議（Plan／計畫）", normalizeMedicationPlan(parsed.medicationPlan)));
+      responseEl.appendChild(createAssessmentSection(parsed.assessment, extractCaseIds(`${parsed.medicationPlan}\n${reply}`), question, renderToken));
+      responseEl.appendChild(createMedicationSection(normalizeMedicationPlan(parsed.medicationPlan), question));
       responseEl.appendChild(createResultSection("調養方案建議（Plan／計畫）", parsed.carePlan));
       responseEl.scrollTop = 0;
+    }
+
+    function extractCaseIds(text) {
+      return [...new Set([...String(text || "").matchAll(/\[(\d{1,10})\]/g)].map((match) => match[1]))];
+    }
+
+    function sourceButton(id) {
+      return `<button type="button" class="source-ref" data-source-id="${id}">${id}</button>`;
+    }
+
+    // ---- 用藥表格 ----
+    // 支援「- 案例 1「診斷」：藥A；藥B。(來源: [id])」與「- 藥A 10.00克 一天 3 次。(來源: [id])」
+    function parseMedicationItems(content) {
+      const items = [];
+      let matched = 0;
+
+      String(content || "").split("\n").forEach((rawLine) => {
+        const line = rawLine.trim().replace(/^[-•*–]\s*/, "");
+        if (!line) {
+          return;
+        }
+
+        const ids = extractCaseIds(line);
+        const body = line
+          .replace(/[（(]\s*來源\s*[：:][^）)]*[）)]/g, "")
+          .replace(/^案例\s*\d+(?:「.*?」)?\s*[：:]/, "")
+          .replace(/[。\s]+$/, "");
+
+        body.split("；").map((part) => part.trim()).filter(Boolean).forEach((part) => {
+          const match = part.match(/^(.+?)\s+(\d+(?:\.\d+)?)\s*([^\s\d]{1,3})(?:\s+(一天.*))?$/);
+          if (match) {
+            matched += 1;
+          }
+          const name = match ? match[1] : part;
+          // 行政費用不是用藥
+          if (/診察費|處方簽|視訊問診|代煎/.test(name)) {
+            return;
+          }
+          items.push({
+            name,
+            dose: match ? `${parseFloat(match[2])} ${match[3]}` : "",
+            freq: match && match[4] ? match[4].trim() : "",
+            ids
+          });
+        });
+      });
+
+      // 多數內容不是「藥名＋劑量」時，維持原本的文字顯示
+      return items.length && matched >= items.length / 2 ? items : null;
+    }
+
+    function createMedicationSection(content, question) {
+      const title = "用藥方案建議（Plan／計畫）";
+      const items = parseMedicationItems(content);
+      if (!items) {
+        return createResultSection(title, content);
+      }
+
+      const drugs = new Map();
+      items.forEach((item) => {
+        (item.ids.length ? item.ids : [""]).forEach((id) => {
+          if (!drugs.has(item.name)) {
+            drugs.set(item.name, { ids: new Set(), variants: new Map() });
+          }
+          const drug = drugs.get(item.name);
+          const key = `${item.dose}|${item.freq}`;
+          if (!drug.variants.has(key)) {
+            drug.variants.set(key, { dose: item.dose, freq: item.freq, ids: new Set() });
+          }
+          if (id) {
+            drug.ids.add(id);
+            drug.variants.get(key).ids.add(id);
+          }
+        });
+      });
+
+      // 多個案例共用的藥排前面
+      const drugList = [...drugs.entries()]
+        .sort((x, y) => y[1].ids.size - x[1].ids.size)
+        .map(([name, drug]) => ({ name, variants: [...drug.variants.values()] }));
+
+      const section = createResultSection(title, "");
+      section.querySelector(".result-content").outerHTML = `
+        <div class="med-groups">${medicationTable(drugList.map((drug) => drugRows(drug)).join(""))}</div>
+        <p class="table-note match-note">正在比對本次症狀與用藥...</p>
+        <p class="table-note">劑量為病歷登錄數值，可能是整次處方的總量，並非單次服用量。頻率空白表示病歷未記錄。</p>`;
+      groupDrugsByRelevance(section, question, drugList);
+      return section;
+    }
+
+    function medicationTable(rows) {
+      return `
+        <div class="table-scroll">
+          <table class="data-table med-table">
+            <colgroup><col style="width:46%"><col style="width:14%"><col style="width:16%"><col style="width:24%"></colgroup>
+            <thead><tr><th>用藥</th><th>劑量</th><th>頻率</th><th>案例編號</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`;
+    }
+
+    // 劑量或頻率不同時分列，才看得出各案例的用法
+    function drugRows(drug, matches = []) {
+      const rowClass = matches.length > 1 ? "match-many" : matches.length ? "match-one" : "";
+      const tooltip = matches.map((match) => `${match.symptom}：使用率為整體病歷的 ${match.lift} 倍（${match.count} 例）`).join("\n");
+      const label = matches.length
+        ? `<div class="match-label" title="${escapeHtml(tooltip)}">對應：${escapeHtml(matches.map((match) => match.symptom).join("、"))}</div>`
+        : "";
+      return drug.variants.map((variant, index) => `
+        <tr class="${rowClass}">
+          ${index === 0 ? `<td rowspan="${drug.variants.length}"><strong>${escapeHtml(drug.name)}</strong>${label}</td>` : ""}
+          <td class="num">${escapeHtml(variant.dose || "—")}</td>
+          <td class="num">${escapeHtml(variant.freq)}</td>
+          <td>${[...variant.ids].map(sourceButton).join(" ") || "—"}</td>
+        </tr>`).join("");
+    }
+
+    // 依病歷統計，把用藥分成關鍵、輔助、其他三組；比對失敗時保留完整表格
+    async function groupDrugsByRelevance(section, question, drugList) {
+      const note = section.querySelector(".match-note");
+      try {
+        const response = await fetch(`${appApiBaseUrl}/drug-relevance`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, drugs: drugList.map((drug) => drug.name) })
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data || !data.drugs) {
+          throw new Error((data && data.error) || `HTTP ${response.status}`);
+        }
+        if (!data.symptoms.length) {
+          note.textContent = "問診內容中沒有辨識到可比對的症狀，因此未分組，列出全部用藥。";
+          return;
+        }
+
+        const symptomText = `本次辨識到的症狀：${data.symptoms.join("、")}。`;
+        const matchesOf = (drug) => data.drugs[drug.name] || [];
+        // 對應的症狀越多、使用率倍數越高，關聯越強
+        const strength = (drug) => matchesOf(drug).reduce((sum, match) => sum + match.lift, 0);
+        const byStrength = (x, y) => strength(y) - strength(x);
+        const key = drugList.filter((drug) => matchesOf(drug).length > 1).sort(byStrength);
+        const support = drugList.filter((drug) => matchesOf(drug).length === 1).sort(byStrength);
+        const others = drugList.filter((drug) => !matchesOf(drug).length);
+
+        if (!key.length && !support.length) {
+          note.textContent = `${symptomText}這些案例的用藥與本次症狀都沒有明顯關聯，因此未分組，列出全部用藥。`;
+          return;
+        }
+
+        const groups = [];
+        if (key.length) {
+          groups.push(`
+            <div class="med-group">
+              <p class="med-group-title">關鍵用藥（${key.length}）：對應多項症狀，關聯強的在前</p>
+              ${medicationTable(key.map((drug) => drugRows(drug, matchesOf(drug))).join(""))}
+            </div>`);
+        }
+        if (support.length) {
+          const bySymptom = new Map();
+          support.forEach((drug) => {
+            const symptom = matchesOf(drug)[0].symptom;
+            bySymptom.set(symptom, [...(bySymptom.get(symptom) || []), drug]);
+          });
+          const rows = [...bySymptom.entries()].map(([symptom, list]) => `
+            <tr class="symptom-row"><th colspan="4">${escapeHtml(symptom)}</th></tr>
+            ${list.map((drug) => drugRows(drug, matchesOf(drug))).join("")}`).join("");
+          groups.push(`
+            <div class="med-group">
+              <p class="med-group-title">輔助用藥（${support.length}）：對應一項症狀</p>
+              ${medicationTable(rows)}
+            </div>`);
+        }
+        if (others.length) {
+          groups.push(`
+            <details class="med-group">
+              <summary class="med-group-title">其他用藥（${others.length}）：與本次症狀無明顯統計關聯，點選展開</summary>
+              ${medicationTable(others.map((drug) => drugRows(drug)).join(""))}
+            </details>`);
+        }
+        section.querySelector(".med-groups").innerHTML = groups.join("");
+        note.textContent = `${symptomText}分組依病歷統計：有該症狀的病歷中，此藥使用率達整體的 2 倍以上；僅表示常一起出現，不代表療效，也未考慮寒熱虛實。`;
+      } catch (error) {
+        note.textContent = `無法比對症狀與用藥，列出全部用藥：${error.message}`;
+      }
+    }
+
+    // ---- 診斷建議頁籤與案例比較 ----
+    function createAssessmentSection(content, caseIds, question, token) {
+      const section = createResultSection("診斷建議（Assessment／評估）", content);
+      if (!caseIds.length) {
+        return section;
+      }
+
+      const summaryPanel = document.createElement("div");
+      const contentEl = section.querySelector(".result-content");
+      const diagnosisEl = document.createElement("p");
+      diagnosisEl.className = "diagnosis-result";
+      diagnosisEl.textContent = "診斷結果：彙整中...";
+      section.insertBefore(summaryPanel, contentEl);
+      summaryPanel.append(diagnosisEl, contentEl);
+      loadDiagnosisResult(diagnosisEl, caseIds);
+      const comparePanel = document.createElement("div");
+      comparePanel.hidden = true;
+      section.appendChild(comparePanel);
+
+      const tabList = document.createElement("div");
+      tabList.className = "tab-list";
+      tabList.setAttribute("role", "tablist");
+      let loaded = false;
+
+      const tabs = [["診斷建議", summaryPanel], [`案例比較（${caseIds.length}）`, comparePanel]].map(([label, panel]) => {
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.className = "tab-button";
+        tab.textContent = label;
+        tab.setAttribute("role", "tab");
+        panel.setAttribute("role", "tabpanel");
+        tab.addEventListener("click", () => {
+          select(tab);
+          // 點開頁籤才請 AI 整理，不拖慢原本的查詢
+          if (panel === comparePanel && !loaded) {
+            loaded = true;
+            loadCaseComparison(comparePanel, caseIds, question, token);
+          }
+        });
+        tabList.appendChild(tab);
+        return { tab, panel };
+      });
+
+      function select(target) {
+        tabs.forEach(({ tab, panel }) => {
+          tab.setAttribute("aria-selected", String(tab === target));
+          panel.hidden = tab !== target;
+        });
+      }
+
+      select(tabs[0].tab);
+      section.insertBefore(tabList, summaryPanel);
+      return section;
+    }
+
+    // 彙整各參考案例病歷上的診斷，依案例數排序；不經過 AI
+    async function loadDiagnosisResult(element, caseIds) {
+      const diagnoses = await Promise.all(caseIds.map(async (id) => {
+        try {
+          const response = await fetch(`${appApiBaseUrl}/source?sourceId=${encodeURIComponent(id)}`);
+          const data = response.ok ? await response.json() : null;
+          const match = String(data?.source?.text || "").match(/^\s*診斷：\s*(.+)$/m);
+          return match ? [...new Set(match[1].split("、").map((name) => name.trim()).filter(Boolean))] : [];
+        } catch (_error) {
+          return [];
+        }
+      }));
+
+      const loadedCount = diagnoses.filter((names) => names.length).length;
+      const counts = new Map();
+      diagnoses.flat().forEach((name) => counts.set(name, (counts.get(name) || 0) + 1));
+      if (!loadedCount) {
+        element.textContent = "診斷結果：無法取得參考案例的診斷";
+        return;
+      }
+
+      // 案例數相同時，維持檢索的先後順序
+      const names = [...counts.entries()].sort((x, y) => y[1] - x[1]);
+      element.innerHTML = `<strong>診斷結果：${escapeHtml(names
+        .map(([name, count]) => `${name}（${count}/${loadedCount} 案例）`)
+        .join("、"))}</strong>`;
+    }
+
+    const compareRows = [
+      ["診斷／年齡", (s) => escapeHtml([s.diagnosis, s.age].filter(Boolean).join("／")) || "—"],
+      ["與本次相符", (s) => quoteList(s.similar)],
+      ["問診重點差異", (s) => quoteList(s.distinct)],
+      ["舌象／脈象", (s) => quoteList(s.tonguePulse)],
+      ["用藥原因<br>（AI 推測）", (s) => s.drugs.map(drugReasonHtml).join("") || "—"]
+    ];
+
+    function quoteList(values) {
+      return values.length
+        ? `<ul>${values.map((value) => `<li>${escapeHtml(value)}</li>`).join("")}</ul>`
+        : `<span class="muted">未整理出</span>`;
+    }
+
+    function drugReasonHtml(drug) {
+      const evidence = drug.evidence
+        ? `可能對應：「${escapeHtml(drug.evidence)}」`
+        : `<span class="muted">病歷中未找到明確對應</span>`;
+      const detail = `${evidence}${drug.reason ? `<br><span class="muted">${escapeHtml(drug.reason)}</span>` : ""}`;
+      return `<div class="drug-reason"><strong>${escapeHtml(drug.name)}</strong><br>${detail}</div>`;
+    }
+
+    async function loadCaseComparison(panel, caseIds, question, token) {
+      panel.innerHTML = `
+        <div class="table-scroll">
+          <table class="data-table compare-table">
+            <thead><tr><th>項目</th>${caseIds.map((id) => `<th>案例 ${sourceButton(id)}</th>`).join("")}</tr></thead>
+            <tbody>${compareRows.map(([label], rowIndex) => `
+              <tr><th>${label}</th>${caseIds.map((id) => `<td data-case="${id}">${rowIndex === 0 ? "等待中..." : ""}</td>`).join("")}</tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">症狀短句皆逐字取自病歷。病歷沒有記載開藥理由，「用藥原因」是 AI 依症狀與藥性推測，請醫師自行判斷。</p>`;
+
+      // 本機模型一次處理一個案例，完成一欄顯示一欄
+      for (const id of caseIds) {
+        if (token !== renderToken) {
+          return;
+        }
+        await loadCaseColumn(panel, id, question);
+      }
+    }
+
+    async function loadCaseColumn(panel, id, question) {
+      const cells = panel.querySelectorAll(`td[data-case="${id}"]`);
+      cells[0].textContent = "AI 整理中...";
+      try {
+        const response = await fetch(`${appApiBaseUrl}/case-summary`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, sourceId: id })
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data || !data.summary) {
+          throw new Error((data && data.error) || `HTTP ${response.status}`);
+        }
+        compareRows.forEach(([, render], index) => {
+          cells[index].innerHTML = render(data.summary);
+        });
+      } catch (error) {
+        cells[0].textContent = `讀取失敗：${error.message} `;
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "source-ref";
+        retry.textContent = "重試";
+        retry.addEventListener("click", () => loadCaseColumn(panel, id, question));
+        cells[0].appendChild(retry);
+      }
     }
 
     function createResultSection(title, content) {
@@ -635,59 +1100,97 @@
       }
 
       const normalizedText = sourceText.replace(/\r\n/g, "\n");
-      const headingPatterns = [
-        {
-          key: "assessment",
-          pattern: /(?:^|\n)\s*(?:#{1,6}\s*)?(?:診斷建議|assessment(?:\s*\/\s*評估|\s*／\s*評估)?|評估)(?:\s*[（(][^)\n）]*[)）])?\s*[:：]?\s*(?=\n|$)/ig
-        },
-        {
-          key: "medicationPlan",
-          pattern: /(?:^|\n)\s*(?:#{1,6}\s*)?(?:用藥方案建議|用藥建議|plan(?:\s*\/\s*計畫|\s*／\s*計畫)?\s*[（(]?\s*用藥[)）]?|藥物計畫)(?:\s*[（(][^)\n）]*[)）])?\s*[:：]?\s*(?=\n|$)/ig
-        },
-        {
-          key: "carePlan",
-          pattern: /(?:^|\n)\s*(?:#{1,6}\s*)?(?:調養方案建議|調養建議|plan(?:\s*\/\s*計畫|\s*／\s*計畫)?\s*[（(]?\s*調養[)）]?|調理計畫|生活調養)(?:\s*[（(][^)\n）]*[)）])?\s*[:：]?\s*(?=\n|$)/ig
-        }
-      ];
-
-      const matches = [];
-      headingPatterns.forEach(({ key, pattern }) => {
-        const match = pattern.exec(normalizedText);
-        if (match) {
-          matches.push({
-            key,
-            start: match.index,
-            end: pattern.lastIndex
-          });
-        }
-      });
-
-      if (matches.length) {
-        matches.sort((a, b) => a.start - b.start);
-        const sections = {
-          assessment: "",
-          medicationPlan: "",
-          carePlan: ""
-        };
-
-        matches.forEach((match, index) => {
-          const nextStart = index + 1 < matches.length ? matches[index + 1].start : normalizedText.length;
-          sections[match.key] = normalizedText.slice(match.end, nextStart).trim();
-        });
-
-        const usedRanges = matches.map((match, index) => {
-          const nextStart = index + 1 < matches.length ? matches[index + 1].start : normalizedText.length;
-          return normalizedText.slice(match.start, nextStart);
-        }).join("\n").trim();
-
-        if (!sections.assessment && normalizedText !== usedRanges) {
-          sections.assessment = normalizedText.replace(usedRanges, "").trim();
-        }
-
-        return sections;
+      const lineParsedSections = parseReplySectionsByHeadings(normalizedText);
+      if (lineParsedSections) {
+        return lineParsedSections;
       }
 
       return fallbackReplySections(normalizedText);
+    }
+
+    function parseReplySectionsByHeadings(text) {
+      const lines = text.split("\n");
+      const sections = {
+        assessment: [],
+        medicationPlan: [],
+        carePlan: []
+      };
+
+      let currentKey = null;
+
+      lines.forEach((line) => {
+        const headingKey = detectSectionHeading(line);
+        if (headingKey) {
+          currentKey = headingKey;
+          return;
+        }
+
+        if (currentKey) {
+          sections[currentKey].push(line);
+        }
+      });
+
+      const normalizedSections = {
+        assessment: sections.assessment.join("\n").trim(),
+        medicationPlan: sections.medicationPlan.join("\n").trim(),
+        carePlan: sections.carePlan.join("\n").trim()
+      };
+
+      if (normalizedSections.assessment || normalizedSections.medicationPlan || normalizedSections.carePlan) {
+        return normalizedSections;
+      }
+
+      return null;
+    }
+
+    function detectSectionHeading(line) {
+      const normalizedLine = String(line || "")
+        .trim()
+        .replace(/^#{1,6}\s*/, "")
+        .replace(/\s*[:：]\s*$/, "")
+        .trim()
+        .toLowerCase();
+
+      if (!normalizedLine) {
+        return null;
+      }
+
+      if (
+        normalizedLine === "診斷建議（assessment／評估）" ||
+        normalizedLine === "診斷建議(assessment/評估)" ||
+        normalizedLine === "診斷建議" ||
+        normalizedLine === "assessment／評估" ||
+        normalizedLine === "assessment/評估" ||
+        normalizedLine === "評估" ||
+        normalizedLine === "處方建議（評估）" ||
+        normalizedLine === "處方建議(評估)" ||
+        normalizedLine === "處方建議"
+      ) {
+        return "assessment";
+      }
+
+      if (
+        normalizedLine === "用藥方案建議" ||
+        normalizedLine === "用藥建議" ||
+        normalizedLine === "藥物計畫" ||
+        normalizedLine === "plan／計畫（用藥）" ||
+        normalizedLine === "plan/計畫(用藥)"
+      ) {
+        return "medicationPlan";
+      }
+
+      if (
+        normalizedLine === "調養方案建議" ||
+        normalizedLine === "調養建議" ||
+        normalizedLine === "調理計畫" ||
+        normalizedLine === "生活調養" ||
+        normalizedLine === "plan／計畫（調養）" ||
+        normalizedLine === "plan/計畫(調養)"
+      ) {
+        return "carePlan";
+      }
+
+      return null;
     }
 
     function fallbackReplySections(text) {
@@ -767,8 +1270,8 @@
     function formatReplyContent(content) {
       return escapeHtml(String(content || ""))
         .replace(/\n/g, "<br>")
-        .replace(/(?<![\w>])(\d{3,6})(?![\w<])/g, (_, sourceId) => {
-          return `<button type="button" class="source-ref" data-source-id="${sourceId}">${sourceId}</button>`;
+        .replace(/\[(\d{1,10})\]/g, (_, sourceId) => {
+          return `[<button type="button" class="source-ref" data-source-id="${sourceId}">${sourceId}</button>]`;
         });
     }
 

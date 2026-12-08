@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="zh-Hant">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>n8n 中醫問診訓練評分</title>
+  <style>
+    :root {
+      --bg: #f3f4f6;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --accent: #9a3412;
+      --accent-hover: #7c2d12;
+      --soft: #fff7ed;
+      --border: #d6d3d1;
+      --ok: #166534;
+      --err: #b91c1c;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      background:
+        radial-gradient(circle at top right, rgba(251, 191, 36, 0.14), transparent 28%),
+        linear-gradient(180deg, #fffaf3 0%, #f5f5f4 100%);
+      color: var(--text);
+    }
+
+    .page {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .site-title {
+      margin: 0;
+      padding: 20px 24px 12px;
+      font-size: 1.35rem;
+      font-weight: 800;
+      border-bottom: 1px solid #e7e5e4;
+      background: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(10px);
+    }
+
+    .content-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 28% 44% 28%;
+    }
+
+    .pane {
+      min-height: 0;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: rgba(255, 255, 255, 0.92);
+    }
+
+    .pane + .pane {
+      border-left: 1px solid #e7e5e4;
+    }
+
+    .pane-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 800;
+      color: #7c2d12;
+    }
+
+    label {
+      display: block;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    input,
+    textarea {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      font: inherit;
+      line-height: 1.6;
+      background: #fff;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 120px;
+    }
+
+    .case-box,
+    .score-box,
+    .history-list,
+    .feedback-box {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--card);
+      padding: 14px;
+    }
+
+    .case-box,
+    .feedback-box,
+    .history-list {
+      overflow-y: auto;
+    }
+
+    .case-box {
+      flex: 1;
+      min-height: 220px;
+      white-space: pre-wrap;
+      line-height: 1.7;
+      background: linear-gradient(180deg, #fffdf8 0%, #fff7ed 100%);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .section-head label {
+      margin-bottom: 0;
+    }
+
+    .question-list {
+      margin: 0;
+      padding-left: 20px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    button {
+      border: 0;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #fff;
+      padding: 11px 16px;
+      font-size: 1rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: var(--accent-hover);
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .ghost-button {
+      background: #fff;
+      color: var(--accent);
+      border: 1px solid #fdba74;
+    }
+
+    .timer,
+    .status,
+    .hint {
+      font-size: 0.94rem;
+    }
+
+    .timer,
+    .hint {
+      color: var(--muted);
+    }
+
+    .status.ok {
+      color: var(--ok);
+    }
+
+    .status.err {
+      color: var(--err);
+    }
+
+    .answer-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 0;
+    }
+
+    .answer-form textarea {
+      min-height: 150px;
+    }
+
+    .score-box {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      background: linear-gradient(180deg, #fffdf8 0%, #fff 100%);
+    }
+
+    .score-card {
+      padding: 12px;
+      border-radius: 12px;
+      background: var(--soft);
+    }
+
+    .score-card strong {
+      display: block;
+      font-size: 1.35rem;
+      color: #9a3412;
+      margin-top: 4px;
+    }
+
+    .score-card small {
+      display: block;
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+
+    .feedback-box {
+      flex: 1;
+      min-height: 180px;
+      white-space: pre-wrap;
+      line-height: 1.7;
+      background: #fafaf9;
+    }
+
+    .feedback-box {
+      white-space: normal;
+    }
+
+    .feedback-section + .feedback-section {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px dashed #e7e5e4;
+    }
+
+    .feedback-heading {
+      display: inline-flex;
+      align-items: center;
+      margin: 0 0 8px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #fff7ed;
+      color: #9a3412;
+      font-size: 0.88rem;
+      font-weight: 800;
+    }
+
+    .feedback-paragraph {
+      margin: 0;
+      color: #1f2937;
+      line-height: 1.8;
+      white-space: pre-wrap;
+    }
+
+    .feedback-highlight {
+      display: inline;
+      padding: 0 0.18em;
+      border-radius: 0.35em;
+      background: #fef3c7;
+      color: #92400e;
+      font-weight: 800;
+    }
+
+    .feedback-highlight.is-positive {
+      background: #dcfce7;
+      color: #166534;
+    }
+
+    .feedback-highlight.is-warning {
+      background: #fee2e2;
+      color: #b91c1c;
+    }
+
+    .source-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: flex-end;
+    }
+
+    .source-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #ffedd5;
+      color: #9a3412;
+      font-weight: 700;
+      font-size: 0.92rem;
+    }
+
+    .source-chip-button {
+      border: 1px solid #fdba74;
+      background: #fff7ed;
+      color: #9a3412;
+      padding: 2px 8px;
+      font-size: 0.92rem;
+      font-weight: 700;
+      border-radius: 999px;
+    }
+
+    .source-chip-button:hover {
+      background: #ffedd5;
+    }
+
+    .hint-button {
+      border: 1px solid #fdba74;
+      background: #fff7ed;
+      color: #9a3412;
+      padding: 6px 10px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      border-radius: 999px;
+    }
+
+    .hint-button:hover {
+      background: #ffedd5;
+    }
+
+    .modal[hidden] {
+      display: none;
+    }
+
+    .modal {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.42);
+    }
+
+    .modal-dialog {
+      width: min(900px, 100%);
+      max-height: min(86vh, 900px);
+      background: #fff;
+      border-radius: 18px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 18px 20px;
+      border-bottom: 1px solid #e7e5e4;
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 800;
+      color: #7c2d12;
+    }
+
+    .modal-close {
+      min-width: 40px;
+      min-height: 40px;
+      padding: 0 12px;
+      border-radius: 999px;
+    }
+
+    .modal-body {
+      padding: 20px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.7;
+      background: #fffdfa;
+      color: #1f2937;
+    }
+
+    .history-list {
+      flex: 1;
+      min-height: 180px;
+      list-style: none;
+      margin: 0;
+      padding: 10px;
+      background: #fafaf9;
+    }
+
+    .history-item + .history-item {
+      margin-top: 8px;
+    }
+
+    .history-button {
+      width: 100%;
+      border: 1px solid #e7e5e4;
+      border-radius: 10px;
+      background: #fff;
+      color: var(--text);
+      padding: 10px;
+      text-align: left;
+      font: inherit;
+      font-weight: 700;
+    }
+
+    .history-button small {
+      display: block;
+      margin-top: 4px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    @media (max-width: 980px) {
+      .content-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .pane + .pane {
+        border-left: 0;
+        border-top: 1px solid #e7e5e4;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <main class="page">
+    <h1 class="site-title">n8n 中醫問診訓練評分</h1>
+
+    <div class="content-grid">
+      <section class="pane">
+        <p class="pane-title">題目與案例</p>
+        <div>
+          <label for="doctor-name">醫師姓名</label>
+          <input id="doctor-name" type="text" placeholder="請輸入醫師姓名" autocomplete="name" />
+        </div>
+        <div class="actions">
+          <button id="start-btn" type="button">產生訓練題目</button>
+          <span id="timer" class="timer">0.0 秒</span>
+        </div>
+        <p id="status" class="status"></p>
+        <div>
+          <label>題目說明</label>
+          <ol id="question-list" class="question-list">
+            <li>請先點選「產生訓練題目」。</li>
+          </ol>
+        </div>
+        <div>
+          <div class="section-head">
+            <label>案例內容</label>
+            <div id="source-list" class="source-list">
+              <span class="hint">尚未產生題目。</span>
+            </div>
+          </div>
+          <div id="case-text" class="case-box">系統會依匯入的中醫資料隨機產生一筆訓練案例。</div>
+        </div>
+      </section>
+
+      <section class="pane">
+        <p class="pane-title">作答區</p>
+        <form id="answer-form" class="answer-form">
+          <div>
+            <label for="assessment-answer">診斷建議（Assessment／評估）</label>
+            <textarea id="assessment-answer" placeholder="請輸入你的診斷建議..."></textarea>
+          </div>
+          <div>
+            <label for="medication-answer">用藥方案建議（Plan／計畫）</label>
+            <textarea id="medication-answer" placeholder="請輸入你的用藥方案建議..."></textarea>
+          </div>
+          <div>
+            <label for="care-answer">調養方案建議（Plan／計畫）</label>
+            <textarea id="care-answer" placeholder="請輸入你的調養方案建議..."></textarea>
+          </div>
+          <div class="actions">
+            <button id="submit-btn" type="submit">送出評分</button>
+            <button id="clear-btn" class="ghost-button" type="button">清空答案</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="pane">
+        <div class="section-head">
+          <p class="pane-title">評分結果</p>
+          <button id="grading-logic-btn" class="hint-button" type="button">評分邏輯</button>
+        </div>
+        <div id="score-box" class="score-box">
+          <div class="score-card">總分<strong id="score-total">0.0 / 100</strong><small>整體總分</small></div>
+          <div class="score-card">診斷<strong id="score-assessment">0.0 / 40</strong><small>診斷辨證</small></div>
+          <div class="score-card">用藥<strong id="score-medication">0.0 / 40</strong><small>處方方向與依據</small></div>
+          <div class="score-card">調養<strong id="score-care">0.0 / 20</strong><small>生活調養與追蹤</small></div>
+        </div>
+        <div>
+          <label>建議回饋</label>
+          <div id="feedback-box" class="feedback-box">送出作答後，這裡會顯示評語與參考答案。</div>
+        </div>
+        <div>
+          <label>最近評分紀錄</label>
+          <ol id="history-list" class="history-list">
+            <li class="hint">尚無訓練紀錄。</li>
+          </ol>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="grading-logic-modal" class="modal" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="grading-logic-title">
+      <div class="modal-header">
+        <h2 id="grading-logic-title" class="modal-title">評分邏輯說明</h2>
+        <button id="grading-logic-close" class="modal-close" type="button" aria-label="關閉">關閉</button>
+      </div>
+      <div class="modal-body">本系統目前採 AI rubric 評分。
+
+配分方式：
+- 診斷建議：40 分
+- 用藥方案：40 分
+- 調養方案：20 分
+
+AI 會根據：
+- 案例內容
+- 參考答案
+- 學員作答內容
+
+綜合判斷下列面向：
+- 是否抓到主要病機與辨證方向
+- 是否考慮年齡、症狀、病史與臨床重點
+- 用藥方向是否合理，且與案例相符
+- 調養建議是否具體、可執行，並包含追蹤觀念
+- 是否有遺漏重要風險、禁忌或回診建議
+
+AI 仍需遵守固定配分與總分加總規則。
+
+本結果主要作為教學建議，協助對照思路與補強重點，並非唯一標準答案。</div>
+    </div>
+  </div>
+
+  <div id="source-modal" class="modal" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="source-modal-title">
+      <div class="modal-header">
+        <h2 id="source-modal-title" class="modal-title">來源內容</h2>
+        <button id="source-modal-close" class="modal-close" type="button" aria-label="關閉">關閉</button>
+      </div>
+      <div id="source-modal-body" class="modal-body">讀取中...</div>
+    </div>
+  </div>
+
+  <script>
+    const trainingApiBaseUrl = `${window.location.origin}/api/tcm-training`;
+    const sourceApiBaseUrl = `${window.location.origin}/api/tcm-consult/source`;
+    const doctorNameInput = document.getElementById("doctor-name");
+    const startBtn = document.getElementById("start-btn");
+    const submitBtn = document.getElementById("submit-btn");
+    const clearBtn = document.getElementById("clear-btn");
+    const timerEl = document.getElementById("timer");
+    const statusEl = document.getElementById("status");
+    const questionListEl = document.getElementById("question-list");
+    const caseTextEl = document.getElementById("case-text");
+    const sourceListEl = document.getElementById("source-list");
+    const answerForm = document.getElementById("answer-form");
+    const assessmentAnswerEl = document.getElementById("assessment-answer");
+    const medicationAnswerEl = document.getElementById("medication-answer");
+    const careAnswerEl = document.getElementById("care-answer");
+    const scoreTotalEl = document.getElementById("score-total");
+    const scoreAssessmentEl = document.getElementById("score-assessment");
+    const scoreMedicationEl = document.getElementById("score-medication");
+    const scoreCareEl = document.getElementById("score-care");
+    const feedbackBoxEl = document.getElementById("feedback-box");
+    const historyListEl = document.getElementById("history-list");
+    const gradingLogicBtn = document.getElementById("grading-logic-btn");
+    const gradingLogicModalEl = document.getElementById("grading-logic-modal");
+    const gradingLogicCloseEl = document.getElementById("grading-logic-close");
+    const sourceModalEl = document.getElementById("source-modal");
+    const sourceModalTitleEl = document.getElementById("source-modal-title");
+    const sourceModalBodyEl = document.getElementById("source-modal-body");
+    const sourceModalCloseEl = document.getElementById("source-modal-close");
+
+    const doctorNameStorageKey = "n8n_tcm_training_doctor_name";
+    const sessionStorageKey = "n8n_session_tcm_training";
+    let currentExamId = "";
+    let timerStartedAt = 0;
+    let timerIntervalId = null;
+    let historyRecords = [];
+    let lastFocusedActionButton = null;
+
+    let sessionId = localStorage.getItem(sessionStorageKey);
+    if (!sessionId) {
+      sessionId = "sid-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem(sessionStorageKey, sessionId);
+    }
+
+    doctorNameInput.value = localStorage.getItem(doctorNameStorageKey) || "";
+    if (doctorNameInput.value.trim()) {
+      loadHistory(doctorNameInput.value.trim());
+    }
+
+    doctorNameInput.addEventListener("change", () => {
+      const doctorName = doctorNameInput.value.trim();
+      localStorage.setItem(doctorNameStorageKey, doctorName);
+      if (doctorName) {
+        loadHistory(doctorName);
+      }
+    });
+
+    startBtn.addEventListener("click", async () => {
+      const doctorName = doctorNameInput.value.trim();
+      if (!doctorName) {
+        setStatus("請先輸入醫師姓名。", true);
+        doctorNameInput.focus();
+        return;
+      }
+
+      localStorage.setItem(doctorNameStorageKey, doctorName);
+      startBtn.disabled = true;
+      submitBtn.disabled = true;
+      setStatus("正在產生題目...", false);
+      startTimer();
+
+      try {
+        const response = await fetch(`${trainingApiBaseUrl}/start`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            doctorName,
+            sessionId
+          })
+        });
+        const data = await readJson(response);
+        if (!response.ok) {
+          throw new Error(data && data.error ? data.error : `HTTP ${response.status}`);
+        }
+
+        currentExamId = String(data.examId || "");
+        renderQuestions(data.questions || []);
+        caseTextEl.textContent = String(data.caseText || "本次題目沒有案例內容。");
+        renderSourceIds(data.referenceSourceIds || []);
+        setStatus("題目已產生，請開始作答。", false);
+        setFixedTimer(data.durationSeconds);
+        clearAnswers();
+      } catch (error) {
+        setStatus(`產生題目失敗：${error.message}`, true);
+      } finally {
+        stopTimer();
+        startBtn.disabled = false;
+        submitBtn.disabled = false;
+      }
+    });
+
+    answerForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+
+      const doctorName = doctorNameInput.value.trim();
+      if (!doctorName) {
+        setStatus("請先輸入醫師姓名。", true);
+        doctorNameInput.focus();
+        return;
+      }
+
+      if (!currentExamId) {
+        setStatus("請先產生訓練題目。", true);
+        return;
+      }
+
+      submitBtn.disabled = true;
+      setStatus("正在評分...", false);
+      startTimer();
+
+      try {
+        const response = await fetch(`${trainingApiBaseUrl}/submit`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            examId: currentExamId,
+            doctorName,
+            assessmentAnswer: assessmentAnswerEl.value.trim(),
+            medicationAnswer: medicationAnswerEl.value.trim(),
+            careAnswer: careAnswerEl.value.trim()
+          })
+        });
+        const data = await readJson(response);
+        if (!response.ok) {
+          throw new Error(data && data.error ? data.error : `HTTP ${response.status}`);
+        }
+
+        renderScore(data.score || {});
+        renderFeedback(data.feedback || {}, data.modelAnswer || {});
+        historyRecords = Array.isArray(data.history) ? data.history : [];
+        renderHistory();
+        setStatus("評分完成。", false);
+        setFixedTimer(data.durationSeconds);
+      } catch (error) {
+        setStatus(`送出評分失敗：${error.message}`, true);
+      } finally {
+        stopTimer();
+        submitBtn.disabled = false;
+      }
+    });
+
+    clearBtn.addEventListener("click", clearAnswers);
+
+    function clearAnswers() {
+      assessmentAnswerEl.value = "";
+      medicationAnswerEl.value = "";
+      careAnswerEl.value = "";
+    }
+
+    async function loadHistory(doctorName) {
+      try {
+        const response = await fetch(`${trainingApiBaseUrl}/history?doctorName=${encodeURIComponent(doctorName)}`);
+        const data = await readJson(response);
+        if (!response.ok) {
+          throw new Error(data && data.error ? data.error : `HTTP ${response.status}`);
+        }
+        historyRecords = Array.isArray(data.history) ? data.history : [];
+        renderHistory();
+      } catch (error) {
+        historyListEl.innerHTML = `<li class="hint">讀取紀錄失敗：${escapeHtml(error.message)}</li>`;
+      }
+    }
+
+    function renderQuestions(questions) {
+      if (!Array.isArray(questions) || !questions.length) {
+        questionListEl.innerHTML = "<li>請依案例完成診斷、用藥與調養建議。</li>";
+        return;
+      }
+
+      questionListEl.innerHTML = questions
+        .map((question) => `<li>${escapeHtml(String(question || ""))}</li>`)
+        .join("");
+    }
+
+    function renderSourceIds(sourceIds) {
+      if (!Array.isArray(sourceIds) || !sourceIds.length) {
+        sourceListEl.innerHTML = `<span class="hint">本題目前未提供來源編號。</span>`;
+        return;
+      }
+
+      sourceListEl.innerHTML = sourceIds
+        .map((sourceId) => `<button type="button" class="source-chip source-chip-button" data-source-id="${escapeHtml(String(sourceId))}">${escapeHtml(String(sourceId))}</button>`)
+        .join("");
+    }
+
+    function renderScore(score) {
+      scoreTotalEl.textContent = `${formatScore(score.total)} / 100`;
+      scoreAssessmentEl.textContent = `${formatScore(score.assessment)} / 40`;
+      scoreMedicationEl.textContent = `${formatScore(score.medication)} / 40`;
+      scoreCareEl.textContent = `${formatScore(score.care)} / 20`;
+    }
+
+    function renderFeedback(feedback, modelAnswer) {
+      feedbackBoxEl.innerHTML = [
+        createFeedbackSection("整體評語", feedback.overall || "尚無整體評語。"),
+        createFeedbackSection("診斷建議", feedback.assessment || "尚無評語。"),
+        createFeedbackSection("用藥建議", feedback.medication || "尚無評語。"),
+        createFeedbackSection("調養建議", feedback.care || "尚無評語。"),
+        createFeedbackSection("參考答案｜診斷", modelAnswer.assessment || "尚無資料。"),
+        createFeedbackSection("參考答案｜用藥", modelAnswer.medication || "尚無資料。"),
+        createFeedbackSection("參考答案｜調養", modelAnswer.care || "尚無資料。")
+      ].join("");
+    }
+
+    function renderHistory() {
+      if (!historyRecords.length) {
+        historyListEl.innerHTML = `<li class="hint">尚無訓練紀錄。</li>`;
+        return;
+      }
+
+      historyListEl.innerHTML = historyRecords.map((record, index) => {
+        const casePreview = truncateText(record.caseText || "", 22);
+        return `
+          <li class="history-item">
+            <button type="button" class="history-button" data-index="${index}">
+              <span>${index + 1}. ${escapeHtml(casePreview)}</span>
+              <small>${escapeHtml(formatDateTime(record.createdAt))} | 總分 ${escapeHtml(formatScore(record.totalScore))}</small>
+            </button>
+          </li>
+        `;
+      }).join("");
+
+      historyListEl.querySelectorAll(".history-button").forEach((button) => {
+        button.addEventListener("click", () => {
+          const index = Number(button.dataset.index || 0);
+          const record = historyRecords[index];
+          if (!record) {
+            return;
+          }
+          const feedback = record.feedback || {};
+          renderScore({
+            total: record.totalScore,
+            assessment: record.assessmentScore,
+            medication: record.medicationScore,
+            care: record.careScore
+          });
+          feedbackBoxEl.innerHTML = [
+            createFeedbackSection("整體評語", feedback.overall || "尚無整體評語。"),
+            createFeedbackSection("診斷建議", feedback.assessment || "尚無評語。"),
+            createFeedbackSection("用藥建議", feedback.medication || "尚無評語。"),
+            createFeedbackSection("調養建議", feedback.care || "尚無評語。")
+          ].join("");
+          caseTextEl.textContent = String(record.caseText || "");
+          sourceListEl.innerHTML = `<span class="hint">歷史紀錄未保留來源編號。</span>`;
+        });
+      });
+    }
+
+    function createFeedbackSection(title, content) {
+      return `
+        <section class="feedback-section">
+          <h3 class="feedback-heading">${escapeHtml(title)}</h3>
+          <p class="feedback-paragraph">${highlightFeedbackText(content)}</p>
+        </section>
+      `;
+    }
+
+    function highlightFeedbackText(content) {
+      let html = escapeHtml(String(content || "尚無資料。")).replace(/\n/g, "<br>");
+      const rules = [
+        { pattern: /(建議|可再補強|可補充|應補充|請補充|需補充)/g, className: "" },
+        { pattern: /(合理|完整|相符|正確|具體|可執行|接近|符合)/g, className: "is-positive" },
+        { pattern: /(不足|缺乏|風險|不相符|遺漏|扣分|過於簡略|錯誤|禁忌)/g, className: "is-warning" }
+      ];
+
+      rules.forEach(({ pattern, className }) => {
+        html = html.replace(pattern, (match) => {
+          const classAttr = className ? ` feedback-highlight ${className}` : "feedback-highlight";
+          return `<span class="${classAttr}">${match}</span>`;
+        });
+      });
+
+      return html;
+    }
+
+    sourceListEl.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-source-id]");
+      if (!button) {
+        return;
+      }
+
+      const sourceId = String(button.dataset.sourceId || "").trim();
+      if (!sourceId) {
+        return;
+      }
+
+      lastFocusedActionButton = button;
+      openModal(sourceModalEl);
+      sourceModalTitleEl.textContent = `來源編號 ${sourceId}`;
+      sourceModalBodyEl.textContent = `正在讀取編號 ${sourceId} 的內容...`;
+
+      try {
+        const response = await fetch(`${sourceApiBaseUrl}?sourceId=${encodeURIComponent(sourceId)}`);
+        const data = await readJson(response);
+        if (!response.ok) {
+          throw new Error(data && data.error ? data.error : `HTTP ${response.status}`);
+        }
+
+        const source = data && typeof data === "object" ? data.source || {} : {};
+        sourceModalTitleEl.textContent = `來源編號 ${source.documentId || source.id || sourceId}`;
+        sourceModalBodyEl.textContent = String(source.text || "此來源沒有文字內容。");
+      } catch (error) {
+        sourceModalTitleEl.textContent = `來源編號 ${sourceId}`;
+        sourceModalBodyEl.textContent = `讀取失敗：${error.message}`;
+      }
+    });
+
+    gradingLogicBtn.addEventListener("click", () => {
+      lastFocusedActionButton = gradingLogicBtn;
+      openModal(gradingLogicModalEl);
+    });
+
+    gradingLogicCloseEl.addEventListener("click", () => closeModal(gradingLogicModalEl));
+    sourceModalCloseEl.addEventListener("click", () => closeModal(sourceModalEl));
+
+    gradingLogicModalEl.addEventListener("click", (event) => {
+      if (event.target === gradingLogicModalEl) {
+        closeModal(gradingLogicModalEl);
+      }
+    });
+
+    sourceModalEl.addEventListener("click", (event) => {
+      if (event.target === sourceModalEl) {
+        closeModal(sourceModalEl);
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      if (!sourceModalEl.hidden) {
+        closeModal(sourceModalEl);
+      }
+      if (!gradingLogicModalEl.hidden) {
+        closeModal(gradingLogicModalEl);
+      }
+    });
+
+    function openModal(modalEl) {
+      modalEl.hidden = false;
+      document.body.style.overflow = "hidden";
+    }
+
+    function closeModal(modalEl) {
+      modalEl.hidden = true;
+      if (sourceModalEl.hidden && gradingLogicModalEl.hidden) {
+        document.body.style.overflow = "";
+      }
+      if (lastFocusedActionButton) {
+        lastFocusedActionButton.focus();
+      }
+    }
+
+    async function readJson(response) {
+      const text = await response.text();
+      try {
+        return text ? JSON.parse(text) : null;
+      } catch (_error) {
+        return null;
+      }
+    }
+
+    function startTimer() {
+      stopTimer();
+      timerStartedAt = Date.now();
+      updateTimer();
+      timerIntervalId = window.setInterval(updateTimer, 100);
+    }
+
+    function stopTimer() {
+      if (timerIntervalId) {
+        window.clearInterval(timerIntervalId);
+        timerIntervalId = null;
+      }
+    }
+
+    function updateTimer() {
+      if (!timerStartedAt) {
+        timerEl.textContent = "0.0 秒";
+        return;
+      }
+      const elapsedSeconds = (Date.now() - timerStartedAt) / 1000;
+      timerEl.textContent = `${elapsedSeconds.toFixed(1)} 秒`;
+    }
+
+    function setFixedTimer(seconds) {
+      if (typeof seconds === "number" && Number.isFinite(seconds)) {
+        timerEl.textContent = `${seconds.toFixed(1)} 秒`;
+      }
+    }
+
+    function setStatus(message, isError) {
+      statusEl.textContent = message;
+      statusEl.className = isError ? "status err" : "status ok";
+    }
+
+    function formatScore(value) {
+      const number = Number(value);
+      return Number.isFinite(number) ? number.toFixed(1) : "0.0";
+    }
+
+    function truncateText(text, maxLength) {
+      const normalized = String(text || "").replace(/\s+/g, " ").trim();
+      if (normalized.length <= maxLength) {
+        return normalized || "未命名案例";
+      }
+      return `${normalized.slice(0, maxLength)}...`;
+    }
+
+    function formatDateTime(value) {
+      if (!value) {
+        return "";
+      }
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) {
+        return String(value);
+      }
+      return date.toLocaleString("zh-TW", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    }
+  </script>
+</body>
+
+</html>

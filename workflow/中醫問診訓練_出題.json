@@ -1,0 +1,133 @@
+{
+  "name": "中醫問診訓練_出題",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tcm-training-start",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        736
+      ],
+      "id": "4e33b89c-bcf1-49a4-b240-790f36297b2c",
+      "name": "Training Start Webhook",
+      "webhookId": "tcm-training-start"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $json.body && Object.keys($json.body).length ? $json.body : $json;\nconst doctorName = String(payload.doctorName ?? '').trim();\nconst sessionId = String(payload.sessionId ?? '').trim();\n\nif (!doctorName) {\n  throw new Error('缺少 doctorName');\n}\n\nreturn [{\n  json: {\n    doctorName,\n    sessionId: sessionId || null,\n    sentAt: new Date().toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        736
+      ],
+      "id": "2e64b117-63b1-4239-a378-89661396ce7b",
+      "name": "Normalize Request"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, text, metadata\nFROM public.documents_tcm_sin_ollama\nORDER BY RANDOM()\nLIMIT 1;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2080,
+        736
+      ],
+      "id": "d696d987-2fe8-400a-bf65-851110651efe",
+      "name": "Pick Random Case",
+      "credentials": {
+        "postgres": {
+          "id": "k9v79z9LYn4LMUd3",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const request = $('Normalize Request').first().json;\nconst row = $json;\n\nfunction cleanText(value) {\n  return String(value ?? '').replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n').trim();\n}\n\nfunction createExamId() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {\n    const random = Math.floor(Math.random() * 16);\n    const value = char === 'x' ? random : ((random & 0x3) | 0x8);\n    return value.toString(16);\n  });\n}\n\nfunction parseSections(text) {\n  const lines = cleanText(text).split('\\n');\n  const result = {\n    diagnosis: '',\n    ageInfo: '',\n    question: '',\n    medication: ''\n  };\n  let currentKey = null;\n  const keyMap = {\n    '診斷：': 'diagnosis',\n    '年齡資訊：': 'ageInfo',\n    '問診：': 'question',\n    '用藥：': 'medication'\n  };\n\n  for (const line of lines) {\n    const trimmed = line.trim();\n    if (!trimmed) {\n      continue;\n    }\n    let matched = false;\n    for (const [prefix, key] of Object.entries(keyMap)) {\n      if (trimmed.startsWith(prefix)) {\n        result[key] = trimmed.slice(prefix.length).trim();\n        currentKey = key;\n        matched = true;\n        break;\n      }\n    }\n    if (!matched && currentKey) {\n      result[currentKey] = [result[currentKey], trimmed].filter(Boolean).join('\\n');\n    }\n  }\n  return result;\n}\n\nfunction buildQuestions(caseText) {\n  const questions = [\n    '請寫出你的診斷建議（Assessment／評估）。',\n    '請寫出你的用藥方案建議（Plan／計畫）。',\n    '請寫出你的調養方案建議（Plan／計畫）。'\n  ];\n\n  const extra = [];\n  if (/月經|經期|痛經|停經/.test(caseText)) {\n    extra.push('若需追問，請補充月經週期、經血量、痛經時間點等資訊。');\n  }\n  if (/睡眠|失眠|淺眠/.test(caseText)) {\n    extra.push('請留意睡眠品質與作息是否納入調養建議。');\n  }\n  if (/胃|脹氣|便秘|胃酸|消化/.test(caseText)) {\n    extra.push('請思考脾胃症狀是否影響辨證與處方方向。');\n  }\n\n  return questions.concat(extra).slice(0, 5);\n}\n\nconst parsed = parseSections(row.text ?? '');\nconst caseText = [\n  parsed.ageInfo ? `年齡資訊：${parsed.ageInfo}` : '',\n  parsed.question ? `問診：${parsed.question}` : ''\n].filter(Boolean).join('\\n\\n') || cleanText(row.text);\n\nreturn [{\n  json: {\n    success: true,\n    examId: createExamId(),\n    doctorName: request.doctorName,\n    sessionId: request.sessionId,\n    caseText,\n    questions: buildQuestions(caseText),\n    referenceAssessment: parsed.diagnosis,\n    referenceMedication: parsed.medication,\n    referenceCare: '請補充飲食、作息、睡眠、運動與回診追蹤等調養建議。',\n    referenceSourceIds: [String(row.id)],\n    metadata: row.metadata ?? {},\n    generatedBy: 'n8n-workflow',\n    sentAt: request.sentAt\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2336,
+        736
+      ],
+      "id": "172c169e-a87b-4a0f-a470-1aa4c41e0fe6",
+      "name": "Build Exam Payload"
+    },
+    {
+      "parameters": {
+        "content": "## 目的\n\n此 workflow 對接 `POST /api/tcm-training/start`。\n\n輸入：\n- doctorName\n- sessionId\n\n輸出：\n- examId\n- caseText\n- questions\n- referenceAssessment\n- referenceMedication\n- referenceCare\n- referenceSourceIds\n\n目前版本直接從 `documents_tcm_sin_ollama` 隨機抽一筆，並只顯示年齡資訊與問診，避免把診斷 / 用藥直接洩漏到題目。\n\n若後續要升級：\n1. 可在 `Pick Random Case` 前先加條件篩選（例如婦科、年齡區間）\n2. 可在 `Build Exam Payload` 前插入 LLM 節點，產生更細緻的追問題目",
+        "height": 320,
+        "width": 420,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        432
+      ],
+      "id": "9dfe9de1-4f8b-4d3b-af7b-895945a9b2fc",
+      "name": "Workflow Notes"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Training Start Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Request": {
+      "main": [
+        [
+          {
+            "node": "Pick Random Case",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Random Case": {
+      "main": [
+        [
+          {
+            "node": "Build Exam Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "44a9d28c-1232-4f0a-b981-26657ed39216",
+  "meta": {
+    "instanceId": "5ae0e1e79767db797db4b1999a6a12d3b565b459269ecf194097007d52f0da95"
+  },
+  "id": "A97zqqpmxi54xKbD",
+  "tags": []
+}

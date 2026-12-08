@@ -1,0 +1,412 @@
+{
+  "name": "中醫資料匯入_PGVector_保留年齡text版",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        1232,
+        912
+      ],
+      "id": "c32b4d98-b205-468a-917f-04e10befaf75",
+      "name": "When clicking ‘test workflow’"
+    },
+    {
+      "parameters": {
+        "fileSelector": "/Users/shushu/.n8n-files/**",
+        "options": {
+          "fileExtension": "csv"
+        }
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        1472,
+        912
+      ],
+      "id": "c5b30a79-64bf-4337-bd5f-82ffa042ee3d",
+      "name": "Read/Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        1712,
+        912
+      ],
+      "id": "44b42954-54a3-4139-a3d6-5cbb1e8647e9",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(item => item.json);\n\nfunction asText(value) {\n  return String(value ?? \"\").trim();\n}\n\nfunction parseOutput(output) {\n  if (Array.isArray(output)) return output;\n\n  if (typeof output === \"string\") {\n    const text = output.trim();\n    if (!text) return \"\";\n    try {\n      return JSON.parse(text);\n    } catch (error) {\n      // output 不是合法 JSON 時，不中斷匯入，保留原字串進 content。\n      return text;\n    }\n  }\n\n  return output ?? \"\";\n}\n\nfunction formatMedicines(output) {\n  const meds = parseOutput(output);\n\n  if (!Array.isArray(meds)) {\n    return String(meds ?? \"\");\n  }\n\n  return meds.map((m, i) => {\n    if (Array.isArray(m)) {\n      const [name, qty, freq, unit] = m;\n      return `${i + 1}. ${name ?? \"\"} ${qty ?? \"\"}${unit ?? \"\"} ${freq ?? \"\"}`.trim();\n    }\n\n    if (typeof m === \"object\" && m !== null) {\n      const name = m.name ?? m.藥名 ?? m.medicine ?? \"\";\n      const qty = m.qty ?? m.數量 ?? m.quantity ?? \"\";\n      const freq = m.freq ?? m.頻率 ?? m.frequency ?? \"\";\n      const unit = m.unit ?? m.單位 ?? \"\";\n      return `${i + 1}. ${name} ${qty}${unit} ${freq}`.trim();\n    }\n\n    return `${i + 1}. ${String(m)}`;\n  }).join(\"\\n\");\n}\n\nfunction normalizeInterviewBody(value) {\n  // 避免 content 變成「問診：問診：...」。\n  return String(value ?? \"\")\n    .replace(/\\r\\n/g, \"\\n\")\n    .replace(/\\r/g, \"\\n\")\n    .trim()\n    .replace(/^問診[:：]\\s*/, \"\");\n}\n\nfunction extractAgeMetadata(rawInput) {\n  const text = String(rawInput ?? \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\").trim();\n  const lines = text.split(\"\\n\").map(line => line.trim()).filter(Boolean);\n  const firstLine = lines[0] ?? \"\";\n\n  const isAgeLine = /^年齡[:：]/.test(firstLine) || /年齡區間[:：]/.test(firstLine);\n\n  let ageInfo = \"\";\n  let interviewBody = text;\n\n  if (isAgeLine) {\n    ageInfo = firstLine;\n    interviewBody = lines.slice(1).join(\"\\n\");\n\n    // 若來源資料意外把「年齡」與「問診」放在同一行，也盡量拆開。\n    const inlineInterviewMatch = firstLine.match(/^(.*?年齡區間[:：]\\s*[^\\s]+)\\s*(問診[:：].*)$/);\n    if (inlineInterviewMatch) {\n      ageInfo = inlineInterviewMatch[1].trim();\n      interviewBody = [inlineInterviewMatch[2].trim(), ...lines.slice(1)].join(\"\\n\");\n    }\n  }\n\n  const ageMatch = ageInfo.match(/年齡[:：]\\s*(\\d+)\\s*歲?/);\n  const ageRangeMatch = ageInfo.match(/年齡區間[:：]\\s*([^\\s]+)/);\n\n  return {\n    ageInfo,\n    age: ageMatch ? Number(ageMatch[1]) : \"\",\n    ageRange: ageRangeMatch ? ageRangeMatch[1] : \"\",\n    interviewBody: normalizeInterviewBody(interviewBody)\n  };\n}\n\nreturn rows.map((row, index) => {\n  const rowNumber = index + 1;\n\n  try {\n    const diagnosisText = asText(row.instruction ?? row[\"診斷\"] ?? \"\");\n    const diagnoses = diagnosisText\n      .split(\",\")\n      .map(s => s.trim())\n      .filter(Boolean);\n\n    const rawInput = asText(row.input ?? row[\"問診\"] ?? row.content ?? \"\");\n    const rawOutput = row.output ?? row[\"用藥\"] ?? \"\";\n    const ageMeta = extractAgeMetadata(rawInput);\n    const medicinesText = formatMedicines(rawOutput);\n\n    const errors = [];\n    if (!rawInput) errors.push(\"input/問診 欄位為空\");\n    if (!diagnosisText) errors.push(\"instruction/診斷 欄位為空\");\n    if (!asText(rawOutput)) errors.push(\"output/用藥 欄位為空\");\n\n    if (errors.length > 0) {\n      return {\n        json: {\n          valid: false,\n          errorStage: \"prepare_csv_row\",\n          errorMessage: errors.join(\"；\"),\n          rowNumber,\n          kdt: asText(row.kdt),\n          kcstmr: asText(row.kcstmr),\n          date: asText(row.date),\n          sourceRow: row\n        }\n      };\n    }\n\n    // 年齡資訊同時保留在 content/text 與 metadata：\n    // 1. content/text：讓 embedding 與 RAG 語意檢索吃得到年齡脈絡。\n    // 2. metadata：讓 SQL / PGVector metadata filter 可用年齡、年齡區間查詢。\n    const content = [\n      `診斷：${diagnoses.join(\"、\")}`,\n      ageMeta.ageInfo ? `年齡資訊：${ageMeta.ageInfo}` : \"\",\n      `問診：${ageMeta.interviewBody}`,\n      [\"用藥：\", medicinesText].filter(Boolean).join(\"\\n\")\n    ].filter(Boolean).join(\"\\n\\n\");\n\n    return {\n      json: {\n        valid: true,\n        content,\n        metadata: {\n          編號: asText(row[\"編號\"] ?? row.kdt ?? rowNumber),\n          rowNumber,\n          日期: asText(row.date),\n          kdt: asText(row.kdt),\n          kcstmr: asText(row.kcstmr),\n          年齡資訊: ageMeta.ageInfo,\n          年齡: ageMeta.age,\n          年齡區間: ageMeta.ageRange,\n          診斷: diagnosisText,\n          diagnoses,\n          importSource: \"csv\",\n          oneCsvRowOneVectorRow: true,\n          agePreservedInText: Boolean(ageMeta.ageInfo)\n        }\n      }\n    };\n  } catch (error) {\n    return {\n      json: {\n        valid: false,\n        errorStage: \"prepare_csv_row_exception\",\n        errorMessage: error.message,\n        rowNumber,\n        kdt: asText(row.kdt),\n        kcstmr: asText(row.kcstmr),\n        date: asText(row.date),\n        sourceRow: row\n      }\n    };\n  }\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1952,
+        912
+      ],
+      "id": "9a5cf5c7-e2bf-4738-8b70-ec1cde20b885",
+      "name": "Prepare CSV Rows",
+      "notes": "CSV 每列轉成 content + metadata。此版會將年齡資訊同時保留在 content/text 與 metadata，並避免「問診：問診：」重複。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "24affd66-dd4d-421a-b34e-56c22cdd4535",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2192,
+        912
+      ],
+      "id": "b433cee6-d9c7-49d2-a559-79c1e7dac659",
+      "name": "Is Valid Row?"
+    },
+    {
+      "parameters": {
+        "batchSize": 100,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2432,
+        832
+      ],
+      "id": "22d9dcf5-c859-4586-a0e8-07233be17b63",
+      "name": "Loop Over Items",
+      "notesInFlow": true,
+      "notes": "Batch Size 預設 100。若 Ollama 或 PGVector timeout，先降到 50；若穩定，可提高到 200。"
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "tableName": "documents_tcm_sin_ollama",
+        "embeddingBatchSize": 128,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePGVector",
+      "typeVersion": 1.3,
+      "position": [
+        2720,
+        832
+      ],
+      "id": "4e8f79fc-44fe-4b01-aacb-c198f546bd4b",
+      "name": "Postgres PGVector Store",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "k9v79z9LYn4LMUd3",
+          "name": "Postgres account 2"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "notes": "使用 Insert 模式。若單批失敗，錯誤會走 error output 到 PGVector Error Log，然後回 Loop 繼續下一批。"
+    },
+    {
+      "parameters": {
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.content }}",
+        "textSplittingMode": "custom",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "data",
+                "value": "={{ $json.metadata }}"
+              }
+            ]
+          }
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        2864,
+        1072
+      ],
+      "id": "e287d32b-ac3c-4ff3-9975-2f7d3d747bec",
+      "name": "Default Data Loader",
+      "notesInFlow": true,
+      "notes": "jsonData 改用 $json.content，避免多筆 item 時抓到固定 Code 節點 item。metadata 仍寫入 data 欄位。"
+    },
+    {
+      "parameters": {
+        "chunkSize": 16000
+      },
+      "type": "@n8n/n8n-nodes-langchain.textSplitterCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        1232
+      ],
+      "id": "d705749a-c38e-408c-9e6e-338a6d497c01",
+      "name": "Character Text Splitter",
+      "notesInFlow": true,
+      "notes": "chunkSize 設大，目標是每筆 CSV 不切 chunk，因此每筆 CSV 對應一筆 PGVector row。"
+    },
+    {
+      "parameters": {
+        "model": "qwen3-embedding:latest"
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        2704,
+        1088
+      ],
+      "id": "eead61be-2002-4321-ba43-f683dee05a7e",
+      "name": "Embeddings Ollama",
+      "credentials": {
+        "ollamaApi": {
+          "id": "sLFUSry470BgmeAm",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map(item => ({\n  json: {\n    logType: \"invalid_csv_row_skipped\",\n    rowNumber: item.json.rowNumber ?? \"\",\n    kdt: item.json.kdt ?? \"\",\n    kcstmr: item.json.kcstmr ?? \"\",\n    date: item.json.date ?? \"\",\n    errorStage: item.json.errorStage ?? \"prepare_csv_row\",\n    errorMessage: item.json.errorMessage ?? \"unknown error\",\n    skipped: true\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        1152
+      ],
+      "id": "7803f136-047b-4daf-b158-2ed02d342151",
+      "name": "Invalid Row Log",
+      "notesInFlow": true,
+      "notes": "CSV 欄位缺漏或格式異常會進這裡，不會送進 PGVector。執行紀錄中可查看被跳過的 rowNumber/kdt/errorMessage。"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map(item => {\n  const j = item.json ?? {};\n  const metadata = j.metadata?.data ?? j.metadata ?? j.document?.metadata?.data ?? j.document?.metadata ?? {};\n  const error = j.error ?? j;\n\n  return {\n    json: {\n      logType: \"pgvector_import_error_skipped\",\n      rowNumber: metadata.rowNumber ?? j.rowNumber ?? \"\",\n      kdt: metadata.kdt ?? j.kdt ?? \"\",\n      kcstmr: metadata.kcstmr ?? j.kcstmr ?? \"\",\n      date: metadata.日期 ?? j.date ?? \"\",\n      errorMessage: error.message ?? error.errorMessage ?? error.description ?? JSON.stringify(error),\n      skipped: true\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3104,
+        848
+      ],
+      "id": "5e5ec8fa-4a1e-4a70-a35c-dd3f25a8a232",
+      "name": "PGVector Error Log",
+      "notesInFlow": true,
+      "notes": "PGVector / Ollama embedding / insert 失敗時，錯誤資料會進這裡，再回到 Loop Over Items 繼續下一批。"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2752,
+        592
+      ],
+      "id": "71c931e5-f4ea-40ed-8242-aaa050162f56",
+      "name": "Import Done"
+    },
+    {
+      "parameters": {
+        "content": "## CSV → PGVector 匯入版：保留年齡到 text + metadata\n\n重點：\n1. 每筆 CSV 產生一筆 content + metadata。\n2. 年齡資訊會同時寫入 content/text 與 metadata。\n3. metadata 保留：年齡資訊、年齡、年齡區間，可供 SQL / filter 使用。\n4. content/text 會出現：年齡資訊：年齡：67歲 年齡區間：66~70歲。\n5. 會避免 content 產生「問診：問診：」重複。\n6. Character Text Splitter chunkSize = 16000，避免一筆 CSV 被切成多筆。\n7. Loop Over Items Batch Size = 100，分批送 PGVector。\n8. PGVector embeddingBatchSize = 128。\n9. Prepare CSV Rows 會攔截欄位異常並送到 Invalid Row Log。\n10. Postgres PGVector Store 開啟 continueErrorOutput，錯誤送 PGVector Error Log 後回 Loop 繼續。\n\n建議：若本機 Ollama 很慢或 timeout，先把 Batch Size 改 50，embeddingBatchSize 改 64。",
+        "height": 360,
+        "width": 520,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1232,
+        480
+      ],
+      "id": "93a3e5b0-ab54-46e8-ac54-897dc45fdad8",
+      "name": "Workflow Notes"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘test workflow’": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read/Write Files from Disk": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Prepare CSV Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare CSV Rows": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Row?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Row?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Row Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Import Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postgres PGVector Store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres PGVector Store": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "PGVector Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PGVector Error Log": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Character Text Splitter": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Default Data Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Default Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Postgres PGVector Store",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings Ollama": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Postgres PGVector Store",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "e52f4dc8-f61c-48ff-96ae-faa5b9ec057d",
+  "meta": {
+    "instanceId": "5ae0e1e79767db797db4b1999a6a12d3b565b459269ecf194097007d52f0da95"
+  },
+  "id": "rr7LKGLTJsbLOfHg",
+  "tags": []
+}

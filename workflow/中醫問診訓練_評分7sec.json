@@ -1,0 +1,168 @@
+{
+  "name": "中醫問診訓練_評分7sec",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tcm-training-submit",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        8448,
+        2224
+      ],
+      "id": "477728fc-1d86-471e-92cc-aaae4c58d889",
+      "name": "Training Submit Webhook",
+      "webhookId": "tcm-training-submit"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $json.body && Object.keys($json.body).length ? $json.body : $json;\nconst examId = String(payload.examId ?? '').trim();\nconst doctorName = String(payload.doctorName ?? '').trim();\n\nif (!examId) {\n  throw new Error('缺少 examId');\n}\nif (!doctorName) {\n  throw new Error('缺少 doctorName');\n}\n\nreturn [{\n  json: {\n    examId,\n    doctorName,\n    assessmentAnswer: String(payload.assessmentAnswer ?? '').trim(),\n    medicationAnswer: String(payload.medicationAnswer ?? '').trim(),\n    careAnswer: String(payload.careAnswer ?? '').trim(),\n    caseText: String(payload.caseText ?? '').trim(),\n    referenceAssessment: String(payload.referenceAssessment ?? '').trim(),\n    referenceMedication: String(payload.referenceMedication ?? '').trim(),\n    referenceCare: String(payload.referenceCare ?? '').trim(),\n    referenceSourceIds: Array.isArray(payload.referenceSourceIds) ? payload.referenceSourceIds : []\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8688,
+        2224
+      ],
+      "id": "f0b7096d-f112-461a-ba25-c9e3b8eaff2b",
+      "name": "Normalize Submission"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $json;\n\n// 高速版：縮短固定提示詞與輸出長度，保留 40/40/20 配分。\nconst prompt = `你是中醫臨床帶教評分員。比較案例、參考答案與學員作答後評分。\n\n配分：assessment 0~40；medication 0~40；care 0~20；total 為三項加總。\n規則：\n- 分項使用實際配分，不是百分制。\n- 評估辨證方向、症狀病史重點、方藥合理性，以及調養的可執行性。\n- 明顯不符或有風險要扣分。\n- 每項評語限 1 句、約 15~35 個中文字，直接指出主要優點或缺漏。\n- 只輸出符合 schema 的 JSON。\n\n案例：\n${item.caseText || '無'}\n\n參考答案：\n診斷：${item.referenceAssessment || '無'}\n用藥：${item.referenceMedication || '無'}\n調養：${item.referenceCare || '無'}\n\n學員作答：\n診斷：${item.assessmentAnswer || '未作答'}\n用藥：${item.medicationAnswer || '未作答'}\n調養：${item.careAnswer || '未作答'}`;\n\nreturn [{\n  json: {\n    ...item,\n    ollamaModel: 'qwen3.5:4b',\n    rubricPrompt: prompt\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8944,
+        2224
+      ],
+      "id": "d90b27b4-09e7-450d-a789-fdd1bc4227cc",
+      "name": "Build Rubric Prompt"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:11434/api/generate",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  model: $json.ollamaModel,\n  prompt: $json.rubricPrompt,\n  stream: false,\n  think: false,\n  keep_alive: '30m',\n  format: {\n    type: 'object',\n    additionalProperties: false,\n    properties: {\n      score: {\n        type: 'object',\n        additionalProperties: false,\n        properties: {\n          assessment: { type: 'number', minimum: 0, maximum: 40 },\n          medication: { type: 'number', minimum: 0, maximum: 40 },\n          care: { type: 'number', minimum: 0, maximum: 20 },\n          total: { type: 'number', minimum: 0, maximum: 100 }\n        },\n        required: ['assessment', 'medication', 'care', 'total']\n      },\n      feedback: {\n        type: 'object',\n        additionalProperties: false,\n        properties: {\n          assessment: { type: 'string', minLength: 1, maxLength: 90 },\n          medication: { type: 'string', minLength: 1, maxLength: 90 },\n          care: { type: 'string', minLength: 1, maxLength: 90 },\n          overall: { type: 'string', minLength: 1, maxLength: 100 }\n        },\n        required: ['assessment', 'medication', 'care', 'overall']\n      }\n    },\n    required: ['score', 'feedback']\n  },\n  options: {\n    temperature: 0,\n    num_ctx: 4096,\n    num_predict: 260\n  }\n} }}",
+        "options": {
+          "response": {
+            "response": {}
+          },
+          "timeout": 180000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        9200,
+        2224
+      ],
+      "id": "8062ed75-e6c3-4035-bd14-b93ab0dfd07d",
+      "name": "Call Ollama Rubric"
+    },
+    {
+      "parameters": {
+        "jsCode": "const original = $('Build Rubric Prompt').first().json;\nconst raw = $json;\n\nconst limits = {\n  assessment: 40,\n  medication: 40,\n  care: 20,\n  total: 100\n};\n\nfunction firstNonEmpty(values) {\n  for (const value of values) {\n    if (typeof value === 'string' && value.trim()) {\n      return value.trim();\n    }\n  }\n  return '';\n}\n\nfunction tryParseJson(text) {\n  if (typeof text !== 'string' || !text.trim()) return null;\n  try {\n    return JSON.parse(text);\n  } catch (_error) {\n    return null;\n  }\n}\n\nfunction pick(obj, keys, fallback = '') {\n  for (const key of keys) {\n    if (obj && obj[key] !== undefined && obj[key] !== null && obj[key] !== '') {\n      return obj[key];\n    }\n  }\n  return fallback;\n}\n\nfunction toFiniteNumber(value, fallback = 0) {\n  const num = Number(value);\n  return Number.isFinite(num) ? num : fallback;\n}\n\nfunction clamp(value, min, max) {\n  if (!Number.isFinite(value)) return min;\n  return Math.min(Math.max(value, min), max);\n}\n\nfunction cleanText(value) {\n  return String(value ?? '').trim();\n}\n\nfunction fallbackSectionFeedback(section, score, max) {\n  const ratio = max > 0 ? score / max : 0;\n  const labels = {\n    assessment: '診斷與辨證',\n    medication: '用藥方案',\n    care: '調養方案'\n  };\n  const label = labels[section] || section;\n\n  if (ratio >= 0.85) {\n    return `${label}整體掌握良好；建議再補充與案例症狀及參考答案的對應依據，使論述更完整。`;\n  }\n  if (ratio >= 0.6) {\n    return `${label}方向部分正確，但仍有關鍵內容缺漏；請對照案例與參考答案補充判斷依據及具體內容。`;\n  }\n  if (ratio > 0) {\n    return `${label}僅涵蓋少部分重點，完整性不足；請重新比對案例主訴、病機與參考答案後修正。`;\n  }\n  return `${label}未作答、無法辨識，或與案例明顯不符；請依案例及參考答案重新作答。`;\n}\n\nfunction fallbackOverallFeedback(score) {\n  if (score.total >= 85) {\n    return '整體表現良好，主要方向正確；建議補強各項判斷依據與臨床執行細節。';\n  }\n  if (score.total >= 60) {\n    return '整體已有部分正確方向，但診斷、用藥或調養仍有缺漏；請依分項評語逐項補強。';\n  }\n  return '整體作答與參考重點仍有明顯差距；建議重新整理主病機、治法方藥及可執行的調養措施。';\n}\n\nconst responseText = firstNonEmpty([\n  raw.response,\n  raw.body?.response,\n  raw.data?.response,\n  raw.message?.content,\n  raw.output,\n  // 僅作最後相容性備援；正常情況已在 HTTP Request 設定 think:false。\n  raw.thinking,\n  raw.body?.thinking,\n  raw.data?.thinking\n]);\n\nif (!responseText) {\n  throw new Error(`Ollama 沒有回傳 response 內容：${JSON.stringify(raw).slice(0, 700)}`);\n}\n\nlet parsed = tryParseJson(responseText);\nif (!parsed) {\n  const jsonMatch = responseText.match(/\\{[\\s\\S]*\\}/);\n  if (jsonMatch) parsed = tryParseJson(jsonMatch[0]);\n}\n\nif (!parsed || typeof parsed !== 'object') {\n  throw new Error(`Ollama 回傳不是合法 JSON：${responseText.slice(0, 500)}`);\n}\n\nconst root = parsed.result && typeof parsed.result === 'object' ? parsed.result : parsed;\nconst scoreObj =\n  root.score && typeof root.score === 'object' ? root.score :\n  root.scores && typeof root.scores === 'object' ? root.scores :\n  root.評分 && typeof root.評分 === 'object' ? root.評分 :\n  root;\n\nconst feedbackObj =\n  root.feedback && typeof root.feedback === 'object' ? root.feedback :\n  root.comments && typeof root.comments === 'object' ? root.comments :\n  root.評語 && typeof root.評語 === 'object' ? root.評語 :\n  {};\n\nconst rawScore = {\n  assessment: toFiniteNumber(pick(scoreObj, ['assessment', 'diagnosis', '診斷', 'assessment_score'], 0)),\n  medication: toFiniteNumber(pick(scoreObj, ['medication', 'plan', '用藥', 'medication_score'], 0)),\n  care: toFiniteNumber(pick(scoreObj, ['care', 'lifestyle', '調養', 'care_score'], 0)),\n  total: toFiniteNumber(pick(scoreObj, ['total', '總分'], 0))\n};\n\nconst warnings = [];\n\n// 若任一分項超出指定配分，但三項皆在 0～100，視為模型誤用百分制。\nconst looksLikePercentageScale =\n  (rawScore.assessment > limits.assessment ||\n   rawScore.medication > limits.medication ||\n   rawScore.care > limits.care) &&\n  [rawScore.assessment, rawScore.medication, rawScore.care].every(v => v >= 0 && v <= 100);\n\nlet normalizedScore;\nif (looksLikePercentageScale) {\n  normalizedScore = {\n    assessment: Number((clamp(rawScore.assessment, 0, 100) * limits.assessment / 100).toFixed(2)),\n    medication: Number((clamp(rawScore.medication, 0, 100) * limits.medication / 100).toFixed(2)),\n    care: Number((clamp(rawScore.care, 0, 100) * limits.care / 100).toFixed(2))\n  };\n  warnings.push('模型誤用百分制，已依 40/40/20 權重換算。');\n} else {\n  normalizedScore = {\n    assessment: Number(clamp(rawScore.assessment, 0, limits.assessment).toFixed(2)),\n    medication: Number(clamp(rawScore.medication, 0, limits.medication).toFixed(2)),\n    care: Number(clamp(rawScore.care, 0, limits.care).toFixed(2))\n  };\n}\n\n// total 永遠以三個標準化分項重算，避免模型總分與分項不一致。\nnormalizedScore.total = Number((\n  normalizedScore.assessment +\n  normalizedScore.medication +\n  normalizedScore.care\n).toFixed(2));\n\nif (Math.abs(rawScore.total - normalizedScore.total) > 0.01) {\n  warnings.push(`模型原始總分 ${rawScore.total} 已改為分項加總 ${normalizedScore.total}。`);\n}\n\nconst normalizedFeedback = {\n  assessment: cleanText(pick(feedbackObj, ['assessment', 'diagnosis', '診斷', 'assessment_feedback'], '')),\n  medication: cleanText(pick(feedbackObj, ['medication', 'plan', '用藥', 'medication_feedback'], '')),\n  care: cleanText(pick(feedbackObj, ['care', 'lifestyle', '調養', 'care_feedback'], '')),\n  overall: cleanText(pick(feedbackObj, ['overall', 'summary', '總評'], ''))\n};\n\n// 不再因缺少評語讓整個 webhook 失敗；以明確的備援評語補齊。\nfor (const section of ['assessment', 'medication', 'care']) {\n  if (!normalizedFeedback[section]) {\n    normalizedFeedback[section] = fallbackSectionFeedback(\n      section,\n      normalizedScore[section],\n      limits[section]\n    );\n    warnings.push(`模型缺少 feedback.${section}，已套用備援評語。`);\n  }\n}\n\nif (!normalizedFeedback.overall) {\n  normalizedFeedback.overall = fallbackOverallFeedback(normalizedScore);\n  warnings.push('模型缺少 feedback.overall，已套用備援總評。');\n}\n\nconst normalizedModelAnswer = {\n  assessment: cleanText(original.referenceAssessment),\n  medication: cleanText(original.referenceMedication),\n  care: cleanText(original.referenceCare)\n};\n\nreturn [{\n  json: {\n    success: true,\n    examId: original.examId,\n    score: normalizedScore,\n    feedback: normalizedFeedback,\n    modelAnswer: normalizedModelAnswer,\n    referenceSourceIds: original.referenceSourceIds,\n    gradedBy: 'n8n-ai-rubric',\n    normalizationWarnings: warnings,\n    performance: {\n      totalMs: Number(((Number(raw.total_duration || raw.body?.total_duration || 0)) / 1e6).toFixed(1)),\n      loadMs: Number(((Number(raw.load_duration || raw.body?.load_duration || 0)) / 1e6).toFixed(1)),\n      promptEvalMs: Number(((Number(raw.prompt_eval_duration || raw.body?.prompt_eval_duration || 0)) / 1e6).toFixed(1)),\n      generationMs: Number(((Number(raw.eval_duration || raw.body?.eval_duration || 0)) / 1e6).toFixed(1)),\n      promptTokens: Number(raw.prompt_eval_count || raw.body?.prompt_eval_count || 0),\n      outputTokens: Number(raw.eval_count || raw.body?.eval_count || 0),\n      tokensPerSecond: (() => {\n        const count = Number(raw.eval_count || raw.body?.eval_count || 0);\n        const ns = Number(raw.eval_duration || raw.body?.eval_duration || 0);\n        return ns > 0 ? Number((count / (ns / 1e9)).toFixed(2)) : 0;\n      })()\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9456,
+        2224
+      ],
+      "id": "30660747-2d12-4718-a36a-8a0c4cce802c",
+      "name": "Normalize AI Rubric Result"
+    },
+    {
+      "parameters": {
+        "content": "## 高速版調整\n\n1. 保留 `qwen3.5:4b`，不先犧牲評分品質\n2. 固定提示詞縮短\n3. 每項評語限制為一句\n4. `num_predict` 由 700 降為 260\n5. `num_ctx` 固定 4096，降低不必要的記憶體配置\n6. `keep_alive: 30m`，避免模型頻繁重新載入\n7. 回傳 `performance`，可查看 load / prompt / generation 各階段耗時\n\n若仍需更快，可將 Build Rubric Prompt 的 `ollamaModel` 改為 `qwen3.5:2b`，但應先以固定案例比較評分一致性。",
+        "height": 320,
+        "width": 460,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        8416,
+        1872
+      ],
+      "id": "bd1cbac4-c37e-41e8-8f45-74d5469d9ea1",
+      "name": "Workflow Notes"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Training Submit Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Submission": {
+      "main": [
+        [
+          {
+            "node": "Build Rubric Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Rubric Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call Ollama Rubric",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Ollama Rubric": {
+      "main": [
+        [
+          {
+            "node": "Normalize AI Rubric Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "65616350-3531-4349-bc25-22e13a88bb2c",
+  "meta": {
+    "instanceId": "5ae0e1e79767db797db4b1999a6a12d3b565b459269ecf194097007d52f0da95"
+  },
+  "id": "mlSUcp526SybyRS0",
+  "tags": []
+}

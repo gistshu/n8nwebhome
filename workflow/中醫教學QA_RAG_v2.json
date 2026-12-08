@@ -1,0 +1,404 @@
+{
+  "name": "中醫教學QA_RAG_v2",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tcm-teaching-rag",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        17712,
+        4832
+      ],
+      "id": "2c6f72dc-3d0d-4054-a4bc-545946b528f9",
+      "name": "Webhookweb",
+      "webhookId": "tcm-teaching-rag"
+    },
+    {
+      "parameters": {
+        "model": "qwen3-embedding:latest"
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        17872,
+        5024
+      ],
+      "id": "1b9af340-2c20-4b33-b996-c335e64f2b75",
+      "name": "Embeddings Ollama",
+      "credentials": {
+        "ollamaApi": {
+          "id": "sLFUSry470BgmeAm",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "load",
+        "tableName": "documents_tcm_sin_ollama",
+        "prompt": "={{ $('Webhookweb').first().json.body.question }}",
+        "topK": 10,
+        "options": {
+          "distanceStrategy": "cosine",
+          "columnNames": {
+            "values": {}
+          }
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePGVector",
+      "typeVersion": 1.3,
+      "position": [
+        17904,
+        4832
+      ],
+      "id": "bd51c573-fe80-4346-a102-e0d020b1c088",
+      "name": "PGVector 查詢 topK 10",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "k9v79z9LYn4LMUd3",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputItems = $input.all();\nconst question = String($('Webhookweb').first().json.body?.question ?? $('Webhookweb').first().json.query?.question ?? '').trim();\n\nconst TOP_N_FOR_LLM = 4;\nconst MIN_SIMILARITY = 0.48;\nconst STRONG_SIMILARITY = 0.62;\nconst SINGLE_MARGIN = 0.04;\nconst MULTI_CLOSE_MARGIN = 0.04;\n\nfunction isClearlyUnrelatedQuestion(value) {\n  const q = String(value ?? '').trim();\n  if (!q) return true;\n\n  const clinicalPattern = /問診|診斷|辨證|治則|處方|用藥|調養|衛教|疼|痛|癢|經|月經|鼻|胃|咳|眠|便|舌|脈|血壓|更年期|過敏|頭|腰|腹|口乾|潮熱|盜汗|感冒|GERD|DM|BMI/i;\n  if (clinicalPattern.test(q)) return false;\n\n  const unrelatedPattern = /^(你好|嗨|hi|hello|你是誰|你可以做什麼|測試|test|早安|午安|晚安|謝謝|thanks|thank you)[。！!？?\\s]*$/i;\n  return unrelatedPattern.test(q);\n}\n\nconst isClearlyUnrelated = isClearlyUnrelatedQuestion(question);\n\nfunction isObject(value) {\n  return value !== null && typeof value === 'object' && !Array.isArray(value);\n}\n\nfunction normalizeText(value) {\n  return String(value ?? '')\n    .replace(/&amp;/g, '&')\n    .replace(/\\r/g, '\\n')\n    .replace(/[\\t\\u00a0]+/g, ' ')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .replace(/ {2,}/g, ' ')\n    .trim();\n}\n\nfunction normalizeKey(value) {\n  return normalizeText(value)\n    .normalize('NFKC')\n    .toLowerCase()\n    .replace(/\\s+/g, '')\n    .replace(/[，,。；;：:（）()［\\]\\[\\]【】]/g, '');\n}\n\nfunction flatMetadata(metadata) {\n  const result = {};\n\n  function merge(obj) {\n    if (!isObject(obj)) return;\n    for (const [key, value] of Object.entries(obj)) {\n      if (key === 'data' && isObject(value)) {\n        merge(value);\n      } else if (key === 'metadata' && isObject(value)) {\n        merge(value);\n      } else if (result[key] === undefined) {\n        result[key] = value;\n      }\n    }\n  }\n\n  merge(metadata);\n  return result;\n}\n\nfunction isInvalidSourceId(value) {\n  const id = String(value ?? '').trim();\n  return !id || /知識庫未提供文件ID|undefined|null|nan/i.test(id);\n}\n\nfunction getSourceIdFromMetadata(metadata, fallback = '') {\n  const md = flatMetadata(metadata);\n\n  // 來源必須優先使用 metadata.document_id。\n  // 若舊資料沒有 document_id，才退回 kdt / 編號，避免前端出現「知識庫未提供文件ID」。\n  const candidates = [\n    md.document_id,\n    md.documentId,\n    md.documentID,\n    md['document_id'],\n    md['文件ID'],\n    md['文件id'],\n    md.kdt,\n    md.編號,\n    md.qa_id,\n    md.id,\n    fallback,\n  ];\n\n  const id = candidates.find(v => !isInvalidSourceId(v));\n  return id ? String(id).trim() : '';\n}\n\nfunction sourceLabel(value, metadata = {}) {\n  return getSourceIdFromMetadata(metadata, value) || '來源ID缺失';\n}\n\nfunction extractScore(value, inheritedScore = undefined) {\n  const candidates = [\n    value?.score,\n    value?.distance,\n    value?.similarity,\n    value?._score,\n    value?.metadata?.score,\n    value?.metadata?.distance,\n    value?.document?.score,\n    inheritedScore,\n  ];\n\n  for (const candidate of candidates) {\n    const n = Number(candidate);\n    if (Number.isFinite(n)) return n;\n  }\n\n  return null;\n}\n\nfunction pushDocumentCandidate(output, text, metadata, fallbackId, score) {\n  const normalized = normalizeText(text);\n  if (!normalized) return;\n\n  const md = flatMetadata(metadata);\n  const sourceId = sourceLabel(fallbackId, md);\n\n  output.push({\n    text: normalized,\n    metadata: md,\n    sourceId,\n    sourceIds: isInvalidSourceId(sourceId) ? [] : [sourceId],\n    rawScore: score,\n  });\n}\n\nfunction collectDocuments(value, inheritedMetadata = {}, inheritedScore = null, output = []) {\n  if (Array.isArray(value)) {\n    for (const child of value) collectDocuments(child, inheritedMetadata, inheritedScore, output);\n    return output;\n  }\n\n  if (!isObject(value)) return output;\n\n  const ownMetadata = isObject(value.metadata) ? value.metadata : {};\n  const documentMetadata = isObject(value.document?.metadata) ? value.document.metadata : {};\n  const metadata = flatMetadata({ ...inheritedMetadata, ...ownMetadata, ...documentMetadata });\n  const score = extractScore(value, inheritedScore);\n  const fallbackId = value.document_id ?? value.documentId ?? value.id ?? value.document?.id ?? '';\n\n  pushDocumentCandidate(output, value.pageContent, metadata, fallbackId, score);\n  pushDocumentCandidate(output, value.text, metadata, fallbackId, score);\n  pushDocumentCandidate(output, value.content, metadata, fallbackId, score);\n\n  if (isObject(value.document)) {\n    const docMetadata = flatMetadata({ ...metadata, ...(value.document.metadata ?? {}) });\n    const docFallbackId = value.document.document_id ?? value.document.documentId ?? value.document.id ?? fallbackId;\n    pushDocumentCandidate(output, value.document.pageContent, docMetadata, docFallbackId, score);\n    pushDocumentCandidate(output, value.document.text, docMetadata, docFallbackId, score);\n    pushDocumentCandidate(output, value.document.content, docMetadata, docFallbackId, score);\n  }\n\n  for (const [key, child] of Object.entries(value)) {\n    if (['pageContent', 'text', 'content', 'metadata', 'document', 'embedding', 'vector', 'queryEmbedding'].includes(key)) continue;\n    if (Array.isArray(child) || isObject(child)) collectDocuments(child, metadata, score, output);\n  }\n\n  return output;\n}\n\nconst collected = [];\nfor (const item of inputItems) collectDocuments(item.json, {}, null, collected);\n\n// 去重策略：以文件文字為主鍵，不用 sourceId 當主鍵。\n// 原因：PGVector 回傳有時同一份 document 會同時出現「有 metadata」與「缺 metadata」版本，\n// 若用 sourceId + text 去重，會造成「知識庫未提供文件ID」與真實 document_id 重複輸出。\nconst byText = new Map();\n\nfor (const doc of collected) {\n  if (!doc.text) continue;\n\n  const key = normalizeKey(doc.text);\n  if (!key) continue;\n\n  if (!byText.has(key)) {\n    byText.set(key, {\n      ...doc,\n      sourceIds: new Set((doc.sourceIds ?? []).filter(id => !isInvalidSourceId(id))),\n      metadata: flatMetadata(doc.metadata),\n    });\n    continue;\n  }\n\n  const existing = byText.get(key);\n  const mergedMetadata = flatMetadata({ ...existing.metadata, ...doc.metadata });\n\n  for (const id of (doc.sourceIds ?? [])) {\n    if (!isInvalidSourceId(id)) existing.sourceIds.add(id);\n  }\n\n  if (isInvalidSourceId(existing.sourceId) && !isInvalidSourceId(doc.sourceId)) {\n    existing.sourceId = doc.sourceId;\n  }\n\n  existing.metadata = mergedMetadata;\n\n  if (!Number.isFinite(Number(existing.rawScore)) && Number.isFinite(Number(doc.rawScore))) {\n    existing.rawScore = doc.rawScore;\n  }\n}\n\nlet documents = [...byText.values()].map(doc => {\n  const sourceIds = [...doc.sourceIds].filter(id => !isInvalidSourceId(id));\n  const primarySourceId = sourceIds[0] || getSourceIdFromMetadata(doc.metadata, doc.sourceId) || '來源ID缺失';\n  return {\n    ...doc,\n    sourceIds,\n    sourceId: primarySourceId,\n  };\n});\n\nconst numericScores = documents\n  .map(d => d.rawScore)\n  .filter(v => Number.isFinite(Number(v)))\n  .map(Number);\n\nlet scoreDirection = 'unknown';\nif (numericScores.length >= 2) scoreDirection = numericScores[0] > numericScores[1] ? 'similarity' : 'distance';\nelse if (numericScores.length === 1) scoreDirection = 'distance';\n\nfunction toSimilarity(rawScore, rankIndex) {\n  if (!Number.isFinite(Number(rawScore))) return Math.max(0.3, 0.72 - rankIndex * 0.06);\n\n  const n = Number(rawScore);\n\n  if (scoreDirection === 'similarity') {\n    return (n >= 0 && n <= 1) ? n : 1 / (1 + Math.max(0, n));\n  }\n\n  return (n >= 0 && n <= 1) ? Math.max(0, Math.min(1, 1 - n)) : 1 / (1 + Math.max(0, n));\n}\n\nfunction extractDiagnosis(text, metadata = {}) {\n  const md = flatMetadata(metadata);\n  const raw = md.診斷 ?? md.diagnosis ?? md.diagnoses ?? md.instruction ?? md.原始診斷 ?? '';\n\n  if (Array.isArray(raw)) return raw.join('、');\n  if (String(raw).trim()) return String(raw).trim();\n\n  const match = normalizeText(text).match(/(?:^|\\n)\\s*(?:診斷|诊断|疾病|主題)\\s*[：:]\\s*([^\\n\\r]+)/);\n  return match ? match[1].trim() : '';\n}\n\nfunction extractSection(text, labelPatterns) {\n  const normalized = normalizeText(text);\n\n  for (const label of labelPatterns) {\n    const start = new RegExp(`(?:^|\\\\n)\\\\s*(?:${label})\\\\s*[：:]`, 'i').exec(normalized);\n    if (!start) continue;\n\n    let section = normalized.slice(start.index + start[0].length).trim();\n    const stop = /\\n\\s*(?:診斷|诊断|問診|问诊|用藥|用药|處方|调养|調養|衛教|生活建議|注意事項|標準解答|診斷建議|用藥方案|調養衛教方案)\\s*[：:]/i.exec(section);\n    if (stop) section = section.slice(0, stop.index).trim();\n\n    return section;\n  }\n\n  return '';\n}\n\nconst INTERVIEW_MAX_CHARS = 400;\n\n// 匯入格式固定為「診斷 → 年齡資訊 → 問診 → 用藥」，以最後一個「用藥：」為界，\n// 避免問診內文裡的小標題把段落切斷。\nfunction splitCaseText(text) {\n  const t = normalizeText(text);\n  const meds = [...t.matchAll(/(?:^|\\n)[ ]*用藥[：:]/g)].pop();\n  const start = /(?:^|\\n)[ ]*問診[：:]/.exec(t);\n  const medEnd = meds ? meds.index : t.length;\n  const interview = start && start.index < medEnd\n    ? t.slice(start.index + start[0].length, medEnd).replace(/#+/g, ' ').replace(/\\s+/g, ' ').trim()\n    : '';\n  const medication = meds ? t.slice(meds.index + meds[0].length).trim() : '';\n  return { interview, medication };\n}\n\nfunction extractInlineMedicalAdvice(text) {\n  const normalized = normalizeText(text);\n\n  // 可處理：\n  // 1. 醫囑：忌肥肉...\n  // 2. 辨證：痰濕 心氣虛醫囑：忌肥肉...\n  // 3. ##問診：...醫囑：...##\n  const match = /(?:醫囑|医嘱|注意事項|注意事项)\\s*[：:]\\s*([\\s\\S]*?)(?=(?:診斷|诊断|問診|问诊|望診|望诊|舌診|舌诊|脈診|脉诊|辨證|辨证|治則|治则|用藥|用药|處方|处方|調養|调养|衛教|卫教|備註|备注)\\s*[：:]|##|$)/i.exec(normalized);\n\n  if (!match) return '';\n\n  return String(match[1] ?? '')\n    .replace(/^#+|#+$/g, '')\n    .replace(/[。．.；;\\s]+$/g, '')\n    .replace(/[．.]+/g, '、')\n    .replace(/、{2,}/g, '、')\n    .trim();\n}\n\ndocuments = documents.map((doc, index) => {\n  const md = flatMetadata(doc.metadata);\n  const similarity = toSimilarity(doc.rawScore, index);\n  const diagnosis = extractDiagnosis(doc.text, md);\n  const caseText = splitCaseText(doc.text);\n  const sourceIds = (doc.sourceIds ?? []).filter(id => !isInvalidSourceId(id));\n  const documentId = sourceIds[0] || getSourceIdFromMetadata(md, doc.sourceId) || '來源ID缺失';\n\n  return {\n    rank: index + 1,\n    documentId,\n    qaId: documentId,\n    sourceIds: sourceIds.length ? sourceIds : [documentId],\n    kdt: md.kdt ?? '',\n    kcstmr: md.kcstmr ?? '',\n    date: md.日期 ?? md.date ?? '',\n    diagnosis,\n    age: md.年齡 ?? md.age ?? '',\n    ageRange: md.年齡區間 ?? md.ageRange ?? md.age_range ?? '',\n    similarity: Number(similarity.toFixed(4)),\n    rawScore: doc.rawScore,\n    scoreDirection,\n    text: doc.text,\n    metadata: md,\n    extracted: {\n      question: extractSection(doc.text, ['教學問題', '問題']),\n      assessment: extractSection(doc.text, ['診斷建議\\\\(A\\\\)', '診斷建議', 'Assessment', '評估']),\n      interview: caseText.interview,\n      medicationPlan: caseText.medication || extractSection(doc.text, ['用藥方案\\\\(P\\\\)', '用藥方案', '用藥', 'Plan']),\n      carePlan: extractSection(doc.text, ['調養衛教方案\\\\(P\\\\)', '調養衛教方案', '調養方案', '衛教', '生活建議']),\n      medicalAdvice: extractInlineMedicalAdvice(doc.text) || extractSection(doc.text, ['醫囑', '医嘱', '注意事項', '注意事项']),\n    }\n  };\n}).sort((a, b) => b.similarity - a.similarity || a.rank - b.rank);\n\n// 重新編 rank，避免去重後 rank 不連續。\ndocuments = documents.map((doc, index) => ({ ...doc, rank: index + 1 }));\n\nconst best = documents[0];\nconst second = documents[1];\n\nlet answerMode = 'insufficient';\nlet modeReason = '知識庫沒有回傳可用文件。';\n\nif (best) {\n  if (best.similarity < MIN_SIMILARITY) {\n    answerMode = 'insufficient';\n    modeReason = `最高相似度 ${best.similarity} 低於門檻 ${MIN_SIMILARITY}。`;\n  } else if (!second) {\n    answerMode = 'single_match';\n    modeReason = '只命中一筆可用案例。';\n  } else if (best.similarity >= STRONG_SIMILARITY && (best.similarity - second.similarity) >= SINGLE_MARGIN) {\n    answerMode = 'single_match';\n    modeReason = `第一名相似度 ${best.similarity} 明顯高於第二名 ${second.similarity}。`;\n  } else {\n    answerMode = 'multi_match';\n    modeReason = `多筆案例相似度接近，第一名 ${best.similarity}、第二名 ${second.similarity}。`;\n  }\n}\n\nif (isClearlyUnrelated) {\n  answerMode = 'insufficient';\n  modeReason = '使用者問題與問診內容無關。';\n}\n\nlet selectedCases = [];\n\nif (answerMode === 'single_match') {\n  selectedCases = documents.slice(0, 1);\n} else if (answerMode === 'multi_match') {\n  const topSimilarity = best?.similarity ?? 0;\n  selectedCases = documents\n    .filter(d => d.similarity >= MIN_SIMILARITY)\n    .filter(d => topSimilarity - d.similarity <= MULTI_CLOSE_MARGIN || d.rank <= 3)\n    .slice(0, TOP_N_FOR_LLM);\n}\n\nconst hitSummary = documents.slice(0, 10).map(d => ({\n  rank: d.rank,\n  document_id: d.documentId,\n  id: d.documentId,\n  sourceIds: d.sourceIds,\n  kdt: d.kdt,\n  diagnosis: d.diagnosis,\n  age: d.age,\n  ageRange: d.ageRange,\n  similarity: d.similarity,\n  rawScore: d.rawScore\n}));\n\nconst context = selectedCases.map((d, i) => {\n  // 不給模型看 document_id：小模型會抄錯或編造，改用「案例 N」，由程式換回編號。\n  const fields = [\n    `【案例 ${i + 1}｜相似度 ${d.similarity}】`,\n    d.date ? `日期：${d.date}` : '',\n    d.age ? `年齡：${d.age}` : '',\n    d.ageRange ? `年齡區間：${d.ageRange}` : '',\n    d.diagnosis ? `診斷：${d.diagnosis}` : '',\n    d.extracted?.interview ? `問診：${d.extracted.interview.slice(0, INTERVIEW_MAX_CHARS)}${d.extracted.interview.length > INTERVIEW_MAX_CHARS ? '…（以下省略）' : ''}` : '',\n    d.extracted?.assessment ? `處方評估：${d.extracted.assessment}` : '',\n    d.extracted?.medicationPlan ? `用藥方案：${d.extracted.medicationPlan}` : '',\n    d.extracted?.carePlan ? `調養方案：${d.extracted.carePlan}` : '',\n    d.extracted?.medicalAdvice ? `其他醫囑：${d.extracted.medicalAdvice}` : ''\n  ].filter(Boolean);\n\n  // 若結構化欄位完全沒有內容，才提供截短後的原始文字作為保底，\n  // 避免將整份長病歷送入 LLM。\n  const hasStructuredContent = Boolean(\n    d.diagnosis ||\n    d.extracted?.interview ||\n    d.extracted?.assessment ||\n    d.extracted?.medicationPlan ||\n    d.extracted?.carePlan ||\n    d.extracted?.medicalAdvice\n  );\n\n  if (!hasStructuredContent && d.text) {\n    fields.push(`案例摘錄：${d.text.slice(0, 1200)}`);\n  }\n\n  return fields.join('\\n').trim();\n}).join('\\n\\n---\\n\\n');\n\nreturn [{\n  json: {\n    question,\n    isClearlyUnrelated,\n    answerMode,\n    modeReason,\n    topSimilarity: best?.similarity ?? 0,\n    secondSimilarity: second?.similarity ?? null,\n    retrievedCount: documents.length,\n    selectedCount: selectedCases.length,\n    scoreDirection,\n    hitSummary,\n    selectedCases,\n    context,\n    thresholds: {\n      MIN_SIMILARITY,\n      STRONG_SIMILARITY,\n      SINGLE_MARGIN,\n      MULTI_CLOSE_MARGIN,\n      TOP_N_FOR_LLM\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        18192,
+        4832
+      ],
+      "id": "1e770070-a3f5-4a23-b539-3a0d624c0c7a",
+      "name": "整理多筆QA與命中模式"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "be6dc843-5b5d-4258-9538-5b063e6af3ab",
+              "leftValue": "={{ $json.answerMode }}",
+              "rightValue": "insufficient",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        18336,
+        4832
+      ],
+      "id": "bbfbb4a3-1cc6-4158-9fb6-d2bad5939002",
+      "name": "IF 相似度不足"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ff6bb444-bd20-4e53-9b4a-4dc11ad4024f",
+              "leftValue": "={{ $json.answerMode }}",
+              "rightValue": "single_match",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        18496,
+        4960
+      ],
+      "id": "9e1fe354-98a2-4258-a681-d1863729464b",
+      "name": "IF 單一命中"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $json;\n\nconst modeLabelMap = {\n  single_match: '單一主案例命中',\n  multi_match: '多案例接近，需要整合比較',\n  insufficient: '相似度不足'\n};\n\nconst outputInstruction = data.answerMode === 'single_match'\n  ? '請以第一筆案例為主要依據，其餘案例只能作為差異或補充參考。'\n  : '請整合多筆相似案例，先整理共同方向，再說明案例差異；若案例方向互相矛盾，不可硬合併，請明確分型比較。';\n\nconst requiredHeadings = [\n  '### 處方建議（評估）',\n  '### 調養方案建議'\n];\n\nconst llmPrompt = `\n/no_think\n\n你是一位專業、嚴謹的中醫醫師，也是一位中醫內部教學問答助理。\n你的任務是根據「知識庫檢索內容」快速整理回答。請避免冗長敘述，每個段落最多列出 5 點。\n\n【絕對規則】\n1. 回答必須全程使用繁體中文。\n2. 不可使用英文段落標題，不可輸出英文說明句。\n3. 不可出現下列英文標題或字樣：Assessment、Plan、Diagnosis、Medication、Care、Health Education、Source、Summary、Recommendation。\n4. 只有下列情況可以保留英文字母：來源代碼、病歷原文縮寫、藥名原文縮寫，例如 kdt、GERD、DM、BMI。\n5. 回答必須完全基於知識庫檢索內容，不可使用外部知識，不可自行新增診斷、方藥、劑量或治療建議。\n6. 每一條都必須在句尾標示來源案例，格式固定為：(來源: 案例1)。\n7. 只能引用下方實際提供的案例 1 到案例 ${(data.selectedCases ?? []).length}，不得提到其他案例或任何編號，不得假設案例內容。\n8. 相同診斷、相同調養衛教內容不可重複列出；若多個案例都有相同內容，請合併為同一條，來源合併成：(來源: 案例1、案例2)。\n9. 若知識庫內容不足，必須回答：「根據我目前的知識庫，我找不到關於您問題的具體資訊。」\n10. 不要輸出你的推理過程，不要輸出英文翻譯，不要使用簡體中文。\n11. 若案例中出現「醫囑」、「注意事項」或其他未明確標示為調養方案的內容，必須依語意判斷，不可只看欄位名稱。\n12. 若內容屬於飲食禁忌、飲食建議、作息、睡眠、運動、情緒、保暖、生活習慣或日常衛教，請納入「調養方案建議」。\n13. 若內容屬於回診、停藥、換藥、檢查、轉診、手術、劑量調整或其他醫療處置，不要列入「調養方案建議」。\n14. 對醫囑內容只能整理與分類，不可改變原意，也不可自行新增未出現的調養建議。\n15. 「其他醫囑」欄位若包含飲食禁忌、飲食建議、生活習慣或日常衛教，必須至少整理一條到「調養方案建議」，不得因原文未標示為調養方案而忽略。\n16. 請將使用者問題的症狀、舌象、脈象與各案例的「問診」逐一比對；只有問診內容相符的案例才能作為主要依據，明顯不符的案例要指出不符之處。\n17. 用藥段落由系統另外列出，不要輸出用藥段落。\n18. 一律使用「- 」條列，每條只寫一件事，60 字以內，不可寫成長段落。\n19. 調養方案只能照抄或精簡案例中寫明的建議；案例沒寫的保暖、飲食、運動、作息、情緒建議一律不可自行補充。\n\n【使用者問題】\n${data.question}\n\n【命中模式】\n${modeLabelMap[data.answerMode] ?? data.answerMode}\n\n【整理方式】\n${outputInstruction}\n\n【知識庫檢索內容】\n${data.context}\n\n【回答格式】\n請只輸出以下兩個段落，不要增加其他英文段落、前言或結語：\n\n${requiredHeadings[0]}\n- 請根據相似紀錄整理可能的處方評估方向。\n- 說明使用者的症狀、舌脈與案例問診有哪些相符、哪些不符。\n- 若多筆案例接近，請說明共同點與差異。\n- 相同診斷方向只列一次，來源合併。\n- 每一點都要附來源，格式：(來源: 案例1)。\n\n${requiredHeadings[1]}\n- 整理知識庫中明確出現的調養、衛教、生活建議，以及經語意判斷屬於調養性質的醫囑。\n- 例如飲食禁忌、飲食建議、作息、睡眠、運動、情緒、保暖與生活習慣，可列入本段。\n- 回診、停藥、換藥、檢查、轉診、手術與劑量調整等醫療處置，不可列入本段。\n- 若資料未明確記載，請寫「知識庫未明確提供調養方案資料。」\n- 相同調養建議只列一次，來源合併。\n- 每一點都要附來源，格式：(來源: 案例1)。\n`;\n\nreturn [{\n  json: {\n    ...data,\n    llmPrompt,\n    requiredHeadings\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        18720,
+        4976
+      ],
+      "id": "76de78c1-88e9-4c21-928e-f9b1cd6f9cab",
+      "name": "準備 LLM Prompt"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $json;\n\nconst question = String(data.question ?? '').trim();\nconst isClearlyUnrelated = Boolean(data.isClearlyUnrelated);\n\nlet reply = '';\n\nif (isClearlyUnrelated) {\n  reply = '請勿輸入與問診無關問題';\n} else {\n  reply = '根據我目前的知識庫，我找不到關於您問題的具體資訊。';\n}\n\nreturn [{\n  json: {\n    ...data,\n    success: true,\n    reply\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        18512,
+        4592
+      ],
+      "id": "c5fae1ad-b386-4e2d-8ad5-d61efb0af4a3",
+      "name": "相似度不足回覆"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $json;\nconst cases = Array.isArray(data.selectedCases) ? data.selectedCases.slice(0, 1) : [];\n\nfunction normalizeText(value) {\n  return String(value ?? '')\n    .replace(/\\r\\n/g, '\\n')\n    .replace(/\\r/g, '\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n}\n\nfunction normalizeKey(value) {\n  return normalizeText(value)\n    .normalize('NFKC')\n    .toLowerCase()\n    .replace(/\\(來源\\s*[：:].*?\\)/g, '')\n    .replace(/\\s+/g, '')\n    .replace(/[，,。；;：:（）()［\\]\\[\\]【】]/g, '');\n}\n\nfunction isObject(value) {\n  return value !== null && typeof value === 'object' && !Array.isArray(value);\n}\n\nfunction unique(values) {\n  const result = [];\n  const seen = new Set();\n  for (const value of values) {\n    const id = String(value ?? '').trim();\n    if (!id || /知識庫未提供文件ID|來源ID缺失|undefined|null|nan/i.test(id)) continue;\n    if (!seen.has(id)) {\n      seen.add(id);\n      result.push(id);\n    }\n  }\n  return result;\n}\n\nfunction formatSources(ids) {\n  const values = unique(ids);\n  return values.length ? `(來源: ${values.map(id => `[${id}]`).join('')})` : '';\n}\n\nfunction ensureSentence(value) {\n  const text = normalizeText(value).replace(/[。；;，,\\s]+$/g, '').trim();\n  if (!text) return '';\n  return /[。！？!?]$/.test(text) ? text : `${text}。`;\n}\n\nfunction flattenMetadata(metadata) {\n  const result = {};\n  function merge(obj) {\n    if (!isObject(obj)) return;\n    for (const [key, value] of Object.entries(obj)) {\n      if ((key === 'data' || key === 'metadata') && isObject(value)) merge(value);\n      else if (result[key] === undefined) result[key] = value;\n    }\n  }\n  merge(metadata);\n  return result;\n}\n\nfunction extractLines(value) {\n  return normalizeText(value)\n    .split(/\\n+/)\n    .map(line => line.trim())\n    .map(line => line.replace(/^[-•]\\s*/, ''))\n    .map(line => line.replace(/^\\d+\\s*[.．、]\\s*/, ''))\n    .filter(Boolean);\n}\n\nfunction getSourceIds(item) {\n  const md = flattenMetadata(item?.metadata);\n  return unique([\n    ...(Array.isArray(item?.sourceIds) ? item.sourceIds : []),\n    item?.documentId,\n    item?.qaId,\n    md.document_id,\n    md.documentId,\n    md.documentID,\n    md['文件ID'],\n    md.kdt,\n    md.編號,\n    item?.kdt,\n    item?.id,\n  ]);\n}\n\nfunction getDiagnosis(item) {\n  const md = flattenMetadata(item?.metadata);\n  const direct = item?.diagnosis ?? md.diagnosis ?? md.診斷 ?? md.diagnoses ?? md.原始診斷 ?? '';\n  if (Array.isArray(direct)) return direct.join('、');\n  if (String(direct).trim()) return String(direct).trim();\n  const text = normalizeText(item?.text);\n  const m1 = text.match(/(?:^|\\n)\\s*診斷\\s*[：:]\\s*([^\\n]+)/);\n  const m2 = text.match(/(?:^|\\n)\\s*辨證\\s*[：:]\\s*([^\\n]+)/);\n  return String(m1?.[1] ?? m2?.[1] ?? '').trim();\n}\n\nfunction collectBulletMap(entries, fallbackText) {\n  const map = new Map();\n  for (const entry of entries) {\n    const body = ensureSentence(entry.body || '');\n    if (!body) continue;\n    const key = normalizeKey(body);\n    if (!key) continue;\n    if (!map.has(key)) map.set(key, { body, sources: [] });\n    map.get(key).sources.push(...entry.sources);\n  }\n  const bullets = [...map.values()].map(item => `- ${item.body}${formatSources(item.sources)}`);\n  return bullets.length ? bullets : [fallbackText];\n}\n\nif (!cases.length) {\n  return [{\n    json: {\n      ...data,\n      success: true,\n      reply: '根據我目前的知識庫，我找不到關於您問題的具體資訊。',\n      fastPathApplied: true,\n    }\n  }];\n}\n\nconst assessmentEntries = [];\nconst medicationEntries = [];\nconst careEntries = [];\n\ncases.forEach((item, index) => {\n  const sources = getSourceIds(item);\n  const extracted = isObject(item?.extracted) ? item.extracted : {};\n  const diagnosis = getDiagnosis(item);\n  const sim = item?.similarity !== undefined ? `相似度 ${item.similarity}` : '';\n\n  if (index === 0) {\n    if (diagnosis) {\n      assessmentEntries.push({\n        body: `主要命中案例的處方評估方向為「${diagnosis}」${sim ? `，${sim}` : ''}`,\n        sources,\n      });\n    }\n  }\n\n  for (const line of extractLines(extracted.assessment || '')) {\n    assessmentEntries.push({ body: line, sources });\n  }\n\n  for (const line of extractLines(extracted.medicationPlan || '')) {\n    medicationEntries.push({ body: line, sources });\n  }\n\n  for (const line of extractLines(extracted.carePlan || '')) {\n    careEntries.push({ body: line, sources });\n  }\n});\n\nconst assessment = collectBulletMap(\n  assessmentEntries,\n  '- 根據相似紀錄，知識庫未提供足夠的處方評估資料。'\n);\nconst medication = collectBulletMap(\n  medicationEntries,\n  '- 知識庫未提供足夠的用藥方案資料。'\n);\nconst care = collectBulletMap(\n  careEntries,\n  '- 知識庫未明確提供調養方案資料。'\n);\n\nconst reply = [\n  '### 處方建議（評估）',\n  ...assessment,\n  '',\n  '### 用藥方案建議',\n  ...medication,\n  '',\n  '### 調養方案建議',\n  ...care,\n].join('\\n');\n\nreturn [{\n  json: {\n    ...data,\n    success: true,\n    reply,\n    fastPathApplied: true,\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        18720,
+        4784
+      ],
+      "id": "b27967c6-ea32-45d4-b316-fb97d4891edb",
+      "name": "單一命中快速回覆"
+    },
+    {
+      "parameters": {
+        "jsCode": "const promptData = $('準備 LLM Prompt').first().json;\nlet text =\n  $json.response ??\n  $json.message?.content ??\n  $json.text ??\n  $json.output ??\n  '';\nlet reply = String(text).trim();\n\nconst ollamaMetrics = {\n  model: $json.model ?? '',\n  doneReason: $json.done_reason ?? '',\n  totalDurationNs: Number($json.total_duration ?? 0),\n  loadDurationNs: Number($json.load_duration ?? 0),\n  promptEvalCount: Number($json.prompt_eval_count ?? 0),\n  promptEvalDurationNs: Number($json.prompt_eval_duration ?? 0),\n  evalCount: Number($json.eval_count ?? 0),\n  evalDurationNs: Number($json.eval_duration ?? 0),\n};\n\nconst nsToSeconds = value =>\n  Number.isFinite(Number(value))\n    ? Number((Number(value) / 1_000_000_000).toFixed(3))\n    : 0;\n\nollamaMetrics.totalSeconds = nsToSeconds(ollamaMetrics.totalDurationNs);\nollamaMetrics.loadSeconds = nsToSeconds(ollamaMetrics.loadDurationNs);\nollamaMetrics.promptEvalSeconds = nsToSeconds(ollamaMetrics.promptEvalDurationNs);\nollamaMetrics.evalSeconds = nsToSeconds(ollamaMetrics.evalDurationNs);\n\nfunction normalizeText(value) {\n  return String(value ?? '')\n    .replace(/\\r\\n/g, '\\n')\n    .replace(/\\r/g, '\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n}\n\nfunction normalizeKey(value) {\n  return normalizeText(value)\n    .normalize('NFKC')\n    .toLowerCase()\n    .replace(/\\(來源\\s*[：:].*?\\)/g, '')\n    .replace(/，?\\s*相似度\\s*[0-9.]+/g, '')\n    .replace(/\\s+/g, '')\n    .replace(/[，,。；;：:（）()［\\]\\[\\]【】]/g, '');\n}\n\nfunction isObject(value) {\n  return value !== null && typeof value === 'object' && !Array.isArray(value);\n}\n\nfunction flattenMetadata(metadata) {\n  const result = {};\n\n  function merge(obj) {\n    if (!isObject(obj)) return;\n\n    for (const [key, value] of Object.entries(obj)) {\n      if ((key === 'data' || key === 'metadata') && isObject(value)) {\n        merge(value);\n      } else if (result[key] === undefined) {\n        result[key] = value;\n      }\n    }\n  }\n\n  merge(metadata);\n  return result;\n}\n\nfunction isInvalidSourceId(value) {\n  const id = String(value ?? '').trim();\n  return !id || /知識庫未提供文件ID|來源ID缺失|undefined|null|nan|document_id/i.test(id);\n}\n\nfunction unique(values) {\n  const result = [];\n  const seen = new Set();\n\n  for (const value of values) {\n    const id = String(value ?? '').trim();\n    if (isInvalidSourceId(id)) continue;\n\n    if (!seen.has(id)) {\n      seen.add(id);\n      result.push(id);\n    }\n  }\n\n  return result;\n}\n\nfunction sourceIdOfCase(item, index) {\n  const md = flattenMetadata(item?.metadata);\n  const ids = unique([\n    ...(Array.isArray(item?.sourceIds) ? item.sourceIds : []),\n    item?.documentId,\n    item?.qaId,\n    md.document_id,\n    md.documentId,\n    md.documentID,\n    md['文件ID'],\n    md.kdt,\n    md.編號,\n    item?.kdt,\n    item?.id,\n    `case_${index + 1}`,\n  ]);\n\n  return ids[0] ?? `case_${index + 1}`;\n}\n\nfunction formatSources(ids) {\n  const values = unique(ids);\n  return values.length ? `(來源: ${values.map(id => `[${id}]`).join('')})` : '';\n}\n\nfunction ensurePeriod(value) {\n  const text = normalizeText(value)\n    .replace(/[。；;，,\\s]+$/g, '')\n    .trim();\n\n  if (!text) return '';\n\n  return /[。！？!?]$/.test(text) ? text : `${text}。`;\n}\n\nfunction collectMedicalAdviceCareItems(data) {\n  const cases = Array.isArray(data.selectedCases) ? data.selectedCases : [];\n  const map = new Map();\n\n  for (const c of cases) {\n    const advice = normalizeText(c?.extracted?.medicalAdvice ?? '');\n    if (!advice) continue;\n\n    const md = flattenMetadata(c?.metadata);\n\n    // 來源只使用 metadata.document_id。\n    const sourceId = String(\n      md.document_id ??\n      md.documentId ??\n      md.documentID ??\n      md['文件ID'] ??\n      ''\n    ).trim();\n\n    if (!sourceId || isInvalidSourceId(sourceId)) continue;\n\n    // 保留整筆醫囑，不再拆成「忌肥肉」「油膩物」等多條。\n    const body = advice\n      .replace(/^#+|#+$/g, '')\n      .replace(/[，,、；;\\s]+$/g, '')\n      .replace(/[．.]+/g, '、')\n      .replace(/、{2,}/g, '、')\n      .replace(/、\\s*,?$/g, '')\n      .trim();\n\n    if (!body) continue;\n\n    const key = normalizeKey(body);\n    if (!key) continue;\n\n    if (!map.has(key)) {\n      map.set(key, {\n        body: ensurePeriod(body),\n        sources: []\n      });\n    }\n\n    map.get(key).sources.push(sourceId);\n  }\n\n  return [...map.values()].map(item =>\n    `- ${item.body}${formatSources(item.sources)}`\n  );\n}\n\nconst HEAD_ASSESS = '### 處方建議（評估）';\nconst HEAD_MED = '### 用藥方案建議';\nconst HEAD_CARE = '### 調養方案建議';\nconst NO_CARE = '- 知識庫未明確提供調養方案資料。';\nconst cases = Array.isArray(promptData.selectedCases) ? promptData.selectedCases : [];\nconst caseIds = cases.map((c, i) => sourceIdOfCase(c, i));\n// 只有本次實際提供給模型的案例編號，才可以當作來源。\nconst allowedIds = new Set(caseIds);\n\n// 從一行文字取出來源；不在本次案例中的編號一律捨棄，也不自動補來源。\nfunction takeSources(line) {\n  const found = [];\n  let body = line.replace(/[（(]\\s*(?:來源|来源)\\s*[：:]?([^）)]*)[）)]/g, (_, inner) => {\n    for (const m of inner.matchAll(/案例\\s*(\\d+)/g)) found.push(caseIds[Number(m[1]) - 1]);\n    const rest = inner.replace(/案例\\s*\\d+/g, ' ');\n    for (const m of rest.matchAll(/\\d+/g)) found.push(m[0].length <= 2 ? caseIds[Number(m[0]) - 1] : m[0]);\n    return '';\n  });\n  body = body.replace(/\\[([^\\]]*)\\]/g, (whole, inner) => {\n    const id = inner.trim();\n    if (!/^\\d+$/.test(id)) return whole;\n    found.push(id);\n    return '';\n  });\n  return { body: body.trim(), ids: unique(found.filter(id => allowedIds.has(id))) };\n}\n\n// 把內文的「案例 N」換成病歷編號；提到不存在的案例時回傳 null，整條捨棄。\nfunction resolveCaseRefs(body) {\n  let valid = !/假設/.test(body);\n  const text = body.replace(/案例\\s*(\\d+)/g, (_, n) => {\n    const id = caseIds[Number(n) - 1] ?? (allowedIds.has(n) ? n : null);\n    if (!id) valid = false;\n    return `案例 [${id}]`;\n  });\n  return valid ? text : null;\n}\n\n// 病歷真的寫有建議或禁忌的案例，才能當作調養方案的來源。\nconst careSourceIds = new Set(caseIds.filter((_, i) => {\n  const e = cases[i].extracted ?? {};\n  return e.carePlan || e.medicalAdvice || /醫囑|建議|衛教|忌口|忌食|禁食|少吃|避免/.test(e.interview ?? '');\n}));\n\nfunction cleanSection(sectionText, isCare = false) {\n  const map = new Map();\n  for (const raw of normalizeText(sectionText).split(/\\n+|(?<=。)(?!\\s*[（(]\\s*來源)/)) {\n    const line = raw.trim().replace(/^(?:[-•*]\\s+|\\d+[.．、]\\s+)/, '').replace(/\\*\\*/g, '').trim();\n    if (!line || /^[-—*_]{3,}$/.test(line)) continue;\n    const { body: rawBody, ids } = takeSources(line);\n    const resolved = resolveCaseRefs(rawBody);\n    if (resolved === null) continue;\n    if (isCare && !/知識庫未/.test(rawBody) && !ids.some(id => careSourceIds.has(id))) continue;\n    const body = resolved.replace(/\\s+(?=[，。；、])/g, '').replace(/[。；;，,\\s]+$/g, '').trim();\n    const key = normalizeKey(body);\n    if (!key) continue;\n    if (!map.has(key)) map.set(key, { body, ids: [] });\n    map.get(key).ids.push(...ids);\n  }\n  return [...map.values()].map(({ body, ids }) => {\n    if (/[：:]$/.test(body)) return body;\n    const noData = /知識庫未|找不到/.test(body);\n    return `- ${ensurePeriod(body)}${formatSources(ids) || (noData ? '' : '（未標示來源）')}`;\n  }).join('\\n');\n}\n\n// 依標題切段，容許模型把標題寫得略有不同。\nfunction splitReply(text) {\n  const result = {};\n  let current = null;\n  for (const line of normalizeText(text).split('\\n')) {\n    const t = line.trim();\n    const m = t.length <= 30 && /^(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*(處方建議|處方評估|診斷建議|診斷評估|用藥方案|用藥建議|調養方案|調養建議)(?:建議)?\\s*(?:[（(][^）)]*[）)])?\\s*(?:\\*\\*)?\\s*[：:]?\\s*(?:\\*\\*)?$/.exec(t);\n    if (m) {\n      current = /處方|診斷/.test(m[1]) ? 'assessment' : /用藥/.test(m[1]) ? 'medication' : 'care';\n      result[current] = result[current] ?? '';\n    } else if (current) {\n      result[current] += `${line}\\n`;\n    }\n  }\n  return result;\n}\n\n// 用藥由程式直接照病歷列出，一個案例一條：不經過模型，也不合併不同病人的處方。\nfunction buildMedication() {\n  const lines = cases.map((c, i) => {\n    const meds = normalizeText(c.extracted?.medicationPlan)\n      .split(/\\n+/)\n      .map(line => line.trim().replace(/^\\d+\\s*[.．、]\\s*/, '').trim())\n      .filter(Boolean);\n    if (!meds.length) return '';\n    const diagnosis = c.diagnosis ? `「${c.diagnosis}」` : '';\n    return `- 案例 ${i + 1}${diagnosis}：${ensurePeriod(meds.join('；'))}${formatSources([caseIds[i]])}`;\n  }).filter(Boolean);\n  return lines.join('\\n') || '- 知識庫未提供足夠的用藥方案資料。';\n}\n\nfunction buildAssessmentFallback() {\n  const lines = cases.map((c, i) => c.diagnosis\n    ? `- 案例 ${i + 1} 的診斷方向為「${c.diagnosis}」，相似度 ${c.similarity}。${formatSources([caseIds[i]])}`\n    : '').filter(Boolean);\n  return lines.join('\\n') || '- 根據相似紀錄，知識庫未提供足夠的處方評估資料。';\n}\n\nfunction buildCare(sectionText) {\n  const advice = collectMedicalAdviceCareItems(promptData);\n  let lines = cleanSection(sectionText, true).split('\\n').filter(Boolean);\n  if (advice.length || lines.length > 1) lines = lines.filter(line => !/知識庫未(?:明確)?提供/.test(line));\n  const keyOf = line => normalizeKey(line.replace(/^-\\s*/, '').replace(/（未標示來源）$/, ''));\n  const existing = new Set(lines.map(keyOf));\n  lines.push(...advice.filter(line => !existing.has(keyOf(line))));\n  return lines.join('\\n') || NO_CARE;\n}\n\nconst llmRawReply = reply;\nreply = normalizeText(reply.replace(/<think>[\\s\\S]*?<\\/think>/g, ''));\n\nconst chineseCount = (reply.match(/[㐀-鿿]/g) || []).length;\nconst latinWords = reply.match(/[A-Za-z]{4,}/g) || [];\nconst sections = latinWords.length >= 8 && chineseCount < 80 ? {} : splitReply(reply);\n\n// 回答被長度上限截斷時，丟掉最後一行未寫完的句子。\nif (ollamaMetrics.doneReason === 'length') {\n  const last = Object.keys(sections).pop();\n  if (last) sections[last] = sections[last].trim().split('\\n').slice(0, -1).join('\\n');\n}\n\n// 缺哪一段只補哪一段，不再丟棄整份回答。\nconst fallbackSections = [];\nlet assessment = cleanSection(sections.assessment ?? '');\nif (!assessment) {\n  fallbackSections.push('assessment');\n  assessment = buildAssessmentFallback();\n}\nif (!String(sections.care ?? '').trim()) fallbackSections.push('care');\n\nollamaMetrics.fallbackSections = fallbackSections;\n\nreply = [\n  HEAD_ASSESS, assessment, '',\n  HEAD_MED, buildMedication(), '',\n  HEAD_CARE, buildCare(sections.care ?? ''),\n].join('\\n');\n\nreturn [{\n  json: {\n    ...promptData,\n    success: true,\n    reply,\n    llmRawReply,\n    fallbackSections,\n    ollamaMetrics\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        19584,
+        4784
+      ],
+      "id": "ac0418e3-f4ea-4865-8b20-987ae6ed91c5",
+      "name": "格式化 LLM 回覆"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": {{ $json.success ?? true }},\n  \"mode\": {{ JSON.stringify($json.answerMode ?? \"\") }},\n  \"reason\": {{ JSON.stringify($json.modeReason ?? \"\") }},\n  \"reply\": {{ JSON.stringify($json.reply ?? $json.text ?? $json.output ?? \"\") }},\n  \"hitSummary\": {{ JSON.stringify($json.hitSummary ?? []) }},\n  \"ollamaMetrics\": {{ JSON.stringify($json.ollamaMetrics ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        19728,
+        4480
+      ],
+      "id": "1b2b8848-e37c-4b8a-bf98-32ca319d4063",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "content": "中醫教學 QA RAG－v2\n- 缺哪段補哪段，不再丟棄整份 AI 回答；num_predict=1000、num_ctx=8192\n- 案例問診（前 400 字）送入 LLM 比對症狀與舌脈\n- 來源只保留本次案例的編號，沒有就標「未標示來源」\n- 用藥由程式照病歷按案例分列，不經 LLM\n- 單一命中只用第 1 名；多案例須達 MIN_SIMILARITY\n- 診斷用：ollamaMetrics.doneReason、fallbackSections",
+        "height": 256,
+        "width": 544
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        17856,
+        4480
+      ],
+      "id": "009f49a1-29db-445a-bf8a-292aa0bae5d6",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: 'qwen3.5:4b',\n  system: '你是一位繁體中文中醫教學問答助理。只能根據提供的知識庫內容作答，不可自行新增診斷、方藥、劑量或治療建議。對醫囑需依語意判斷：飲食、作息、運動、情緒、保暖與生活衛教歸入調養方案；回診、停藥、檢查、轉診與劑量調整不得歸入調養方案。只輸出指定的兩個繁體中文段落。',\n  prompt: $json.llmPrompt,\n  think: false,\n  stream: false,\n  keep_alive: '30m',\n  options: {\n    temperature: 0,\n    num_predict: 1000,\n    num_ctx: 8192\n  }\n}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        19008,
+        4976
+      ],
+      "id": "3d81970e-4cba-473b-acee-fc91d52a5b18",
+      "name": "HTTP Request 直連 Ollama Generate"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhookweb": {
+      "main": [
+        [
+          {
+            "node": "PGVector 查詢 topK 10",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings Ollama": {
+      "ai_embedding": [
+        [
+          {
+            "node": "PGVector 查詢 topK 10",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PGVector 查詢 topK 10": {
+      "main": [
+        [
+          {
+            "node": "整理多筆QA與命中模式",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理多筆QA與命中模式": {
+      "main": [
+        [
+          {
+            "node": "IF 相似度不足",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF 相似度不足": {
+      "main": [
+        [
+          {
+            "node": "相似度不足回覆",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF 單一命中",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF 單一命中": {
+      "main": [
+        [
+          {
+            "node": "單一命中快速回覆",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "準備 LLM Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "單一命中快速回覆": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "準備 LLM Prompt": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request 直連 Ollama Generate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "格式化 LLM 回覆": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "相似度不足回覆": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request 直連 Ollama Generate": {
+      "main": [
+        [
+          {
+            "node": "格式化 LLM 回覆",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "meta": {
+    "instanceId": "5ae0e1e79767db797db4b1999a6a12d3b565b459269ecf194097007d52f0da95"
+  },
+  "tags": []
+}
