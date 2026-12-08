@@ -341,6 +341,30 @@
       color: #713f12;
     }
 
+    .ref-label {
+      font-size: 0.85rem;
+      color: #0f5c54;
+    }
+
+    .caution-label {
+      font-size: 0.85rem;
+      color: #b91c1c;
+    }
+
+    .drug-ref {
+      font-size: 0.88rem;
+      line-height: 1.5;
+    }
+
+    .drug-ref summary {
+      cursor: pointer;
+      color: var(--muted);
+    }
+
+    .drug-ref a {
+      color: #0f766e;
+    }
+
     .med-table .num {
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
@@ -831,19 +855,64 @@
     }
 
     // 劑量或頻率不同時分列，才看得出各案例的用法
-    function drugRows(drug, matches = []) {
-      const rowClass = matches.length > 1 ? "match-many" : matches.length ? "match-one" : "";
+    function drugRows(drug, matches = [], ref = null) {
+      const refMatched = Boolean(ref && ref.symptoms.length > 1);
+      const rowClass = matches.length > 1 ? "match-many" : matches.length || refMatched ? "match-one" : "";
       const tooltip = matches.map((match) => `${match.symptom}：使用率為整體病歷的 ${match.lift} 倍（${match.count} 例）`).join("\n");
       const label = matches.length
         ? `<div class="match-label" title="${escapeHtml(tooltip)}">對應：${escapeHtml(matches.map((match) => match.symptom).join("、"))}</div>`
         : "";
       return drug.variants.map((variant, index) => `
         <tr class="${rowClass}">
-          ${index === 0 ? `<td rowspan="${drug.variants.length}"><strong>${escapeHtml(drug.name)}</strong>${label}</td>` : ""}
+          ${index === 0 ? `<td rowspan="${drug.variants.length}"><strong>${escapeHtml(drug.name)}</strong>${label}${referenceHtml(ref)}</td>` : ""}
           <td class="num">${escapeHtml(variant.dose || "—")}</td>
           <td class="num">${escapeHtml(variant.freq)}</td>
           <td>${[...variant.ids].map(sourceButton).join(" ") || "—"}</td>
         </tr>`).join("");
+    }
+
+    // 衛福部基準方、聯合醫院處方集的效用與注意事項
+    function referenceHtml(ref) {
+      if (!ref) {
+        return "";
+      }
+      const line = (name, value) => value ? `<div><strong>${name}：</strong>${escapeHtml(value)}</div>` : "";
+      const sources = ref.sources.map((source) =>
+        `<a href="${escapeHtml(source.url)}" target="_blank" rel="noopener">${escapeHtml(source.label)}</a>`).join("、");
+      return `
+        ${ref.symptoms.length ? `<div class="ref-label">適應症符合：${escapeHtml(ref.symptoms.join("、"))}</div>` : ""}
+        ${ref.caution.includes("孕") ? `<div class="caution-label">孕婦注意：請看注意事項</div>` : ""}
+        <details class="drug-ref">
+          <summary>${escapeHtml(ref.effect || "參考資料")}</summary>
+          ${line("參考品項", ref.title)}
+          ${line("分類", ref.category)}
+          ${line("性味歸經", ref.nature)}
+          ${line("適應症", ref.indication)}
+          ${line("注意事項", ref.caution)}
+          ${ref.interactions ? `<div><strong>西藥交互作用：</strong>衛福部資料庫有 ${ref.interactions} 筆，請由來源查看</div>` : ""}
+          <div><strong>來源：</strong>${sources}</div>
+        </details>`;
+    }
+
+    function supplementsHtml(items) {
+      if (!items.length) {
+        return "";
+      }
+      return `
+        <details class="med-group">
+          <summary class="med-group-title">補充參考方劑（${items.length}）：適應症符合多項症狀，但參考案例未使用，點選展開</summary>
+          <div class="table-scroll">
+            <table class="data-table med-table">
+              <thead><tr><th>方劑</th><th>適應症</th></tr></thead>
+              <tbody>${items.map((item) => `
+                <tr>
+                  <td style="width:46%"><strong>${escapeHtml(item.title)}</strong>${referenceHtml(item)}</td>
+                  <td>${escapeHtml(item.indication)}</td>
+                </tr>`).join("")}</tbody>
+            </table>
+          </div>
+          <p class="table-note">僅依適應症文字比對，未辨寒熱虛實，不是處方建議，請醫師辨證後判斷。</p>
+        </details>`;
     }
 
     // 依病歷統計，把用藥分成關鍵、輔助、其他三組；比對失敗時保留完整表格
@@ -859,22 +928,35 @@
         if (!response.ok || !data || !data.drugs) {
           throw new Error((data && data.error) || `HTTP ${response.status}`);
         }
+        const container = section.querySelector(".med-groups");
+        const references = data.references || {};
+        const refOf = (drug) => references[drug.name] || null;
+        const refSymptoms = (drug) => (refOf(drug) ? refOf(drug).symptoms : []);
+        const matchesOf = (drug) => data.drugs[drug.name] || [];
+        const rowsOf = (drug) => drugRows(drug, matchesOf(drug), refOf(drug));
+        const supplements = supplementsHtml(data.supplements || []);
+        const refNote = Object.keys(references).length
+          ? " 點藥名下方的效用可看參考資料；資料不完整，未列注意事項不代表安全。"
+          : "";
         if (!data.symptoms.length) {
-          note.textContent = "問診內容中沒有辨識到可比對的症狀，因此未分組，列出全部用藥。";
+          container.innerHTML = medicationTable(drugList.map(rowsOf).join(""));
+          note.textContent = `問診內容中沒有辨識到可比對的症狀，因此未分組，列出全部用藥。${refNote}`;
           return;
         }
 
         const symptomText = `本次辨識到的症狀：${data.symptoms.join("、")}。`;
-        const matchesOf = (drug) => data.drugs[drug.name] || [];
         // 對應的症狀越多、使用率倍數越高，關聯越強
         const strength = (drug) => matchesOf(drug).reduce((sum, match) => sum + match.lift, 0);
         const byStrength = (x, y) => strength(y) - strength(x);
         const key = drugList.filter((drug) => matchesOf(drug).length > 1).sort(byStrength);
-        const support = drugList.filter((drug) => matchesOf(drug).length === 1).sort(byStrength);
-        const others = drugList.filter((drug) => !matchesOf(drug).length);
+        // 統計無明顯關聯、但適應症符合兩項以上的藥也列入輔助
+        const isSupport = (drug) => matchesOf(drug).length === 1 || (!matchesOf(drug).length && refSymptoms(drug).length > 1);
+        const support = drugList.filter(isSupport).sort(byStrength);
+        const others = drugList.filter((drug) => !matchesOf(drug).length && !isSupport(drug));
 
         if (!key.length && !support.length) {
-          note.textContent = `${symptomText}這些案例的用藥與本次症狀都沒有明顯關聯，因此未分組，列出全部用藥。`;
+          container.innerHTML = medicationTable(drugList.map(rowsOf).join("")) + supplements;
+          note.textContent = `${symptomText}這些案例的用藥與本次症狀都沒有明顯關聯，因此未分組，列出全部用藥。${refNote}`;
           return;
         }
 
@@ -883,33 +965,33 @@
           groups.push(`
             <div class="med-group">
               <p class="med-group-title">關鍵用藥（${key.length}）：對應多項症狀，關聯強的在前</p>
-              ${medicationTable(key.map((drug) => drugRows(drug, matchesOf(drug))).join(""))}
+              ${medicationTable(key.map(rowsOf).join(""))}
             </div>`);
         }
         if (support.length) {
           const bySymptom = new Map();
           support.forEach((drug) => {
-            const symptom = matchesOf(drug)[0].symptom;
+            const symptom = matchesOf(drug).length ? matchesOf(drug)[0].symptom : refSymptoms(drug)[0];
             bySymptom.set(symptom, [...(bySymptom.get(symptom) || []), drug]);
           });
           const rows = [...bySymptom.entries()].map(([symptom, list]) => `
             <tr class="symptom-row"><th colspan="4">${escapeHtml(symptom)}</th></tr>
-            ${list.map((drug) => drugRows(drug, matchesOf(drug))).join("")}`).join("");
+            ${list.map(rowsOf).join("")}`).join("");
           groups.push(`
             <div class="med-group">
-              <p class="med-group-title">輔助用藥（${support.length}）：對應一項症狀</p>
+              <p class="med-group-title">輔助用藥（${support.length}）：病歷統計對應一項症狀，或適應症符合兩項以上</p>
               ${medicationTable(rows)}
             </div>`);
         }
         if (others.length) {
           groups.push(`
             <details class="med-group">
-              <summary class="med-group-title">其他用藥（${others.length}）：與本次症狀無明顯統計關聯，點選展開</summary>
-              ${medicationTable(others.map((drug) => drugRows(drug)).join(""))}
+              <summary class="med-group-title">其他用藥（${others.length}）：與本次症狀無明顯關聯，點選展開</summary>
+              ${medicationTable(others.map(rowsOf).join(""))}
             </details>`);
         }
-        section.querySelector(".med-groups").innerHTML = groups.join("");
-        note.textContent = `${symptomText}分組依病歷統計：有該症狀的病歷中，此藥使用率達整體的 2 倍以上；僅表示常一起出現，不代表療效，也未考慮寒熱虛實。`;
+        container.innerHTML = groups.join("") + supplements;
+        note.textContent = `${symptomText}分組依病歷統計：有該症狀的病歷中，此藥使用率達整體的 2 倍以上；僅表示常一起出現，不代表療效，也未考慮寒熱虛實。${refNote}`;
       } catch (error) {
         note.textContent = `無法比對症狀與用藥，列出全部用藥：${error.message}`;
       }

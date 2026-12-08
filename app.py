@@ -1,4 +1,5 @@
 import json
+import math
 import mimetypes
 import os
 import re
@@ -527,6 +528,158 @@ def load_drug_stats() -> dict[str, Any]:
         return DRUG_STATS
 
 
+# ---- 中藥參考資料（tools/import_tcm_reference.py 匯入）----
+REFERENCE_SOURCES = {"mohw": "衛福部基準方", "tpech": "臺北市立聯合醫院處方集"}
+# 病歷藥名 → 參考資料名稱；只放確定是同一種藥的寫法
+DRUG_ALIASES = {
+    "香附子": "香附", "白芍藥": "白芍", "鉤籐": "鉤藤", "鈎藤散": "鉤藤散", "薄荷葉": "薄荷",
+    "栝樓": "栝樓實", "栝樓仁": "栝蔞仁", "栝樓根": "天花粉", "縮砂仁": "砂仁", "炮附子": "附子",
+    "枸杞": "枸杞子", "熟地黃": "熟地", "地黃": "生地", "白鮮皮": "白蘚皮", "山查": "山楂", "石菖浦": "石菖蒲",
+    "白殭蠶": "殭蠶", "僵蠶": "殭蠶", "茴香": "小茴香", "苦參根": "苦參", "紫草根": "紫草", "海螵蛸": "烏賊骨",
+    "炙甘草": "甘草(片/炙)", "龍膽": "龍膽草", "荊芥炭": "黑荆芥", "牛膝(懷)": "懷牛膝",
+    "當歸條": "當歸", "生脈散": "生脈飲",
+    # 基準方名稱省略劑型、用字不同或漏字
+    "補中益氣湯": "補中益氣", "人參養榮湯": "人參養榮", "百合固金湯": "百合固金", "十全大補湯": "十全大補",
+    "藿香正氣散": "藿香正氣", "龍膽瀉肝湯": "龍膽瀉肝", "附子理中湯": "附子理中", "附子理中丸": "附子理中",
+    "蠲痺湯": "蠲痹湯", "三痺湯": "三痹湯", "麻黃附子細辛湯": "麻黃附子細湯", "復元活血湯": "復元活血湯去穿山甲",
+    "葛根黃連黃芩湯": "葛根黃芩黃連湯", "托裡消毒飲": "托裏消毒飲",
+}
+# 參考資料的適應症多用文言，補上對應寫法
+REFERENCE_PATTERNS = {
+    "鼻過敏": r"鼻炎|鼻過敏", "咳嗽": r"咳|欬|嗽", "喉嚨痛": r"(?:咽|喉)[^，。、\s]{0,3}痛",
+    "頭暈": r"眩|頭[暈昏]", "眼乾": r"眼睛澀|目澀|目乾", "怕冷": r"畏寒|畏冷|怕冷|肢冷|厥冷|厥逆",
+    "口乾": r"口乾|口渴|煩渴|咽乾|口燥|大渴|嗌乾", "疲倦": r"倦|疲勞|神疲",
+    "失眠": r"失眠|不眠|不寐|不得眠|睡臥不[安寧]", "心悸": r"悸|怔忡", "心煩": r"心煩|煩躁|虛煩|易怒",
+    "胸悶": r"胸[^，。、\s]{0,2}[滿悶痞]", "胃食道逆流": r"吞酸|酸水|吐酸|反酸|胃酸|胃食道逆流",
+    "胃痛": r"胃[^，。、\s]{0,2}痛|脘[^，。、\s]{0,3}痛", "胃脹": r"胃脹|腹脹|腹滿|脘腹脹|消化不良|飲食不化",
+    "噯氣": r"噯氣|噫氣", "噁心": r"嘔|噁心|反胃", "腹痛": r"腹[^，。、\s]{0,2}痛",
+    "腹瀉便軟": r"便溏|溏[泄瀉]|泄瀉|腹瀉|下利|吐瀉|大便稀", "便秘": r"(?<!小)便(?:秘|祕|閉|難)|便硬",
+    "頻尿": r"頻尿|尿頻|夜尿|小便頻", "腰痠背痛": r"腰[^，。、\s]{0,3}[痠酸疼痛]",
+    "肩頸痛": r"[肩頸項][^，。、\s]{0,2}[痛強急]", "關節痛": r"關節[^，。、]{0,3}[痛腫]|骨節[^，。、]{0,2}痛|肢節[^，。、]{0,2}[疼痛]|膝[^，。、]{0,2}痛",
+    "水腫": r"水腫|浮腫|腫滿|四肢腫", "皮膚癢疹": r"搔癢|燥癢|[濕溼]疹|蕁麻疹|風疹|癮疹|皮膚[^，。、]{0,2}癢",
+    "痛經": r"痛經|經痛|經行腹痛", "月經量少": r"經量[變過]?少|月經過少", "月經不規則": r"月經不調|經期不[順定準]|月經不順",
+}
+REFERENCE_REGEX = {
+    name: re.compile(rf"(?<!無)(?:{REFERENCE_PATTERNS.get(name, pattern)})", re.I)
+    for name, pattern in SYMPTOM_PATTERNS.items()
+}
+MAX_SUPPLEMENTS = 5
+# 外感方常因個別症狀相同被選中，問診沒有外感時不比對
+ACUTE_REGEX = re.compile(r"外感|外邪|惡寒發熱|發熱惡寒|惡寒無汗|頭痛發熱|發熱頭痛|傷寒頭痛")
+ACUTE_QUESTION_REGEX = re.compile(r"感冒|外感|(?<!無)(?:發燒|發熱)|惡寒")
+DRUG_REFERENCE: dict[str, dict[str, Any]] = {}
+DRUG_REFERENCE_LOCK = threading.Lock()
+
+
+def reference_names(title: str) -> list[str]:
+    """參考資料名稱的各種寫法：去括號、開頭括號併入（(川)牛膝 → 川牛膝）、括號內別名。"""
+    text = re.sub(r"《.*?》|\(丸\)", "", title.translate(str.maketrans("﹙﹚（）", "()()"))).strip()
+    names = [text, re.sub(r"\s+", "", re.sub(r"\(.*?\)", "", text))]
+    if re.match(r"\(", text):
+        names.append(re.sub(r"[()]", "", text))
+        # 川／懷牛膝、浙／川貝母不可互相代替
+        if names[1] in ("牛膝", "貝母"):
+            names.pop(1)
+    names += [n for n in re.findall(r"\(([一-鿿]{3,})\)", text) if "只用於" not in n]
+    return list(dict.fromkeys(names))
+
+
+def normalize_drug_name(name: str) -> str:
+    """去掉病歷藥名的廠牌與包裝註記；(A)(B) 等代號和幼科方可能是不同組成，保留不比對。"""
+    text = name.translate(str.maketrans("﹙﹚（）", "()()")).strip()
+    text = re.sub(r"\s+[a-z-]+$", "", text)
+    text = re.sub(r"(?:-後下)?[*+]?$", "", text)
+    text = re.sub(r"(?<=[一-鿿])R(?=\(|$)", "", text)
+    if text in DRUG_ALIASES:
+        return text
+    return re.sub(r"\s*\((?![A-Z]\)|幼科).*?\)", "", text).strip()
+
+
+def load_drug_reference() -> dict[str, dict[str, Any]]:
+    """名稱 → 合併後的參考資料；尚未匯入時回傳空的。"""
+    with DRUG_REFERENCE_LOCK:
+        if DRUG_REFERENCE:
+            return DRUG_REFERENCE
+        try:
+            with get_db_connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT source, title, kind, form, category, nature, effect, indication, caution,
+                           interaction_count, source_url
+                    FROM tcm_drug_reference
+                    ORDER BY source, form <> '濃縮中藥', code
+                    """
+                ).fetchall()
+        except psycopg.errors.UndefinedTable:
+            return {}
+
+        # 完整名稱優先，再用去括號等寫法補上
+        index: dict[str, dict[str, Any]] = {}
+        for exact in (True, False):
+            for row in rows:
+                names = reference_names(row[1])
+                for name in names[:1] if exact else names[1:]:
+                    index.setdefault(name, {}).setdefault(row[0], row)
+        for alias, target in DRUG_ALIASES.items():
+            for source, row in index.get(target, {}).items():
+                index.setdefault(alias, {}).setdefault(source, row)
+
+        for name, by_source in index.items():
+            found = [by_source[source] for source in REFERENCE_SOURCES if source in by_source]
+            indication = " ".join(row[7] for row in found)
+            DRUG_REFERENCE[name] = {
+                "title": reference_names(found[0][1])[0],
+                "kind": found[0][2],
+                "standard": any(row[3] in ("基準方", "濃縮中藥") for row in found),
+                "category": next((row[4] for row in found if row[4]), ""),
+                "nature": next((row[5] for row in found if row[5]), ""),
+                # 衛福部排在前面，兩邊都有時以衛福部為準
+                "effect": next((row[6] for row in found if row[6]), ""),
+                "indication": found[0][7] if len(found) == 1 else "　".join(
+                    f"【{REFERENCE_SOURCES[row[0]]}】{row[7]}" for row in found if row[7]
+                ),
+                "caution": next((row[8] for row in found if row[8]), ""),
+                "interactions": max(row[9] for row in found),
+                "sources": [{"label": REFERENCE_SOURCES[row[0]], "url": row[10]} for row in found],
+                "symptoms": [s for s, regex in REFERENCE_REGEX.items() if regex.search(indication)],
+            }
+        return DRUG_REFERENCE
+
+
+def find_drug_references(question: str, symptoms: list[str], drugs: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """各用藥的參考資料，以及案例未使用、但適應症符合兩項以上症狀的方劑。"""
+    index = load_drug_reference()
+
+    acute = bool(ACUTE_QUESTION_REGEX.search(question))
+
+    def with_matches(item: dict[str, Any]) -> dict[str, Any]:
+        if not acute and item["kind"] == "複方" and ACUTE_REGEX.search(item["indication"]):
+            return {**item, "symptoms": []}
+        return {**item, "symptoms": [s for s in symptoms if s in item["symptoms"]]}
+
+    references = {}
+    for drug in drugs:
+        item = index.get(normalize_drug_name(drug))
+        if item:
+            references[drug] = with_matches(item)
+
+    used = {normalize_drug_name(drug) for drug in drugs} | {item["title"] for item in references.values()}
+    formulas = {
+        item["title"]: item for name, item in index.items()
+        if item["kind"] == "複方" and item["standard"] and name == item["title"]
+    }
+    # 越少方劑對應的症狀越有鑑別度
+    frequency = Counter(s for item in formulas.values() for s in item["symptoms"])
+    candidates = []
+    for title, item in formulas.items():
+        matched = with_matches(item)
+        if title not in used and len(matched["symptoms"]) >= 2:
+            score = sum(math.log(len(formulas) / frequency[s]) for s in matched["symptoms"])
+            candidates.append((score, matched))
+    candidates.sort(key=lambda pair: -pair[0])
+    return references, [item for _, item in candidates[:MAX_SUPPLEMENTS]]
+
+
 def analyze_drug_relevance(question: str, drugs: list[str]) -> dict[str, Any]:
     """找出本次症狀的病歷中，使用率明顯高於整體的藥。"""
     stats = load_drug_stats()
@@ -547,7 +700,8 @@ def analyze_drug_relevance(question: str, drugs: list[str]) -> dict[str, Any]:
             if lift >= MIN_DRUG_LIFT and spread and (used - cases * rate) / spread >= MIN_DRUG_Z:
                 matches.append({"symptom": name, "lift": round(lift, 1), "count": used})
         result[drug] = sorted(matches, key=lambda m: -m["lift"])
-    return {"symptoms": found, "drugs": result}
+    references, supplements = find_drug_references(question, found, drugs)
+    return {"symptoms": found, "drugs": result, "references": references, "supplements": supplements}
 
 
 def parse_case_text_sections(case_text: str) -> dict[str, str]:
